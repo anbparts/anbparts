@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { API_BASE } from '@/lib/api-base';
+import { formatEtiquetaMotoLabel, printSkuLabels } from '@/lib/estoque-label-print';
 import { useIsPhone } from '@/lib/use-is-phone';
 import { usePersistentTab } from '@/lib/use-persistent-tab';
 import TabsBar from '@/components/ui/TabsBar';
@@ -241,6 +242,7 @@ type ItemDev = {
   blingSaida?: boolean; blingSaidaErro?: string | null;
   tipo?: { id: number; nome: string; observacao: string | null } | null;
   nfEntrada?: string | null; nfSaida?: string | null;
+  armazenagem?: string | null; motoMarca?: string | null; motoModelo?: string | null;
 };
 
 function DevolucoesTab() {
@@ -339,6 +341,15 @@ function DevolucoesTab() {
     setAgindo(null);
   }
 
+  const [imprimindo, setImprimindo] = useState<number | null>(null);
+  async function imprimirEtiqueta(it: ItemDev) {
+    setImprimindo(it.pecaId);
+    try {
+      await printSkuLabels([{ motoLabel: formatEtiquetaMotoLabel({ moto: { marca: it.motoMarca, modelo: it.motoModelo } }), sku: it.idPeca, descricao: it.descricao }]);
+    } catch (e: any) { alert(`Erro ao imprimir etiqueta: ${e?.message || e}`); }
+    setImprimindo(null);
+  }
+
   async function enviarPrejuizo() {
     if (!prejuizoDe) return;
     setAgindo(prejuizoDe.pecaId);
@@ -391,12 +402,17 @@ function DevolucoesTab() {
                   {podeRevisar ? <button onClick={() => setMotivoDe(it)} style={{ ...s.btn, background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700 }}>{it.tipo ? 'Alterar motivo' : 'Informar motivo'}</button> : null}
                   {podeRevisar && it.status === 'em_revisao' ? <button onClick={() => revisar(it)} disabled={agindo === it.pecaId} style={{ ...s.btn, background: '#ecfdf5', color: '#047857', borderColor: '#a7f3d0', fontWeight: 700 }}>Marcar como revisada</button> : null}
                   {podeRevisar && it.status === 'em_revisao' ? <button onClick={() => { setPrejuizoDe(it); setMotivoPrej('Defeito'); setObsPrej(''); }} disabled={agindo === it.pecaId} style={{ ...s.btn, background: '#fef2f2', color: '#b91c1c', borderColor: '#fecaca', fontWeight: 700 }}>Enviar para Prejuízo</button> : null}
+                  <button type="button" onClick={() => imprimirEtiqueta(it)} disabled={imprimindo === it.pecaId} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)', fontWeight: 700 }}>{imprimindo === it.pecaId ? 'Preparando...' : '🖨️ Imprimir etiqueta'}</button>
                 </div>
                 {it.status === 'em_revisao' && it.blingSaida === false ? (
                   <div style={{ fontSize: 12, color: '#b45309', marginTop: 6 }}>⚠ Estoque do Bling ainda não foi atualizado{it.blingSaidaErro ? ` (${it.blingSaidaErro})` : ''}. {podeRevisar ? <button onClick={() => tentarBling(it)} disabled={agindo === it.pecaId} style={{ background: 'none', border: 'none', color: 'var(--blue-500)', textDecoration: 'underline', cursor: 'pointer', padding: 0, fontSize: 12 }}>Tentar de novo</button> : null}</div>
                 ) : null}
                 <div style={{ fontSize: 13.5, color: 'var(--gray-800)', marginTop: 6 }}>{it.descricao}</div>
-                <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 3 }}>{it.moto || '-'}{it.localizacao ? ` · ${it.localizacao}` : ''}{it.etiquetaPendente ? ' · etiqueta Detran pendente' : ''}</div>
+                <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 3 }}>{it.moto || '-'}{it.etiquetaPendente ? ' · etiqueta Detran pendente' : ''}</div>
+                <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: isPhone ? 10 : 22, marginTop: 8, padding: '8px 14px', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                  {campo('Caixa', it.localizacao || 'Sem caixa', it.localizacao ? '#1e3a8a' : '#b45309')}
+                  {campo('Posição de armazenagem', it.armazenagem || 'Não configurada', it.armazenagem ? '#1e3a8a' : '#b45309')}
+                </div>
               </div>
               <div style={{ fontSize: 12, color: 'var(--gray-500)', textAlign: isPhone ? 'left' : 'right' }}>
                 <div>Pedido cancelado <strong>#{it.pedido.num || '-'}</strong>{it.pedido.clienteNome ? ` — ${it.pedido.clienteNome}` : ''}</div>

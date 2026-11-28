@@ -220,10 +220,17 @@ pendenteRecebimentoRouter.get('/devolucoes', async (req, res, next) => {
        WHERE ${status === 'revisada' ? `r."status" IN ('revisada','prejuizo')` : `r."status" = 'em_revisao'`}
        ORDER BY ${status === 'revisada' ? 'r."revisadaEm"' : 'r."criadoEm"'} DESC LIMIT 500`,
     );
+    // posicao de armazenagem (WM) da caixa de cada peca, para guardar a peca de volta no lugar
+    const caixas = Array.from(new Set(rows.map((r) => String(r.localizacao || '').trim()).filter(Boolean)));
+    const alocacoes = caixas.length
+      ? await prisma.boxStorageLocation.findMany({ where: { localizacao: { in: caixas } }, include: { detail: { include: { posicao: { include: { area: true } } } } } })
+      : [];
+    const enderecoPorCaixa = new Map<string, string>(alocacoes.map((a: any) => [a.localizacao, `${a.detail.posicao.area.nome} › ${a.detail.posicao.nome} › ${a.detail.nome}`]));
     res.json({
       ok: true, status, podeRevisar: temAcao(req, 'revisar'), motivosPrejuizo: MOTIVOS_PREJUIZO, motivosDevolucao: motivos.map((m) => ({ id: Number(m.id), nome: m.nome })),
       itens: rows.map((r) => ({
         pecaId: Number(r.pecaId), idPeca: r.idPeca, descricao: r.descricao, localizacao: r.localizacao, detranEtiqueta: r.detranEtiqueta, etiquetaPendente: !!r.etiquetaPendente,
+        armazenagem: enderecoPorCaixa.get(String(r.localizacao || '').trim()) || null, motoMarca: r.marca || null, motoModelo: r.modelo || null,
         moto: [r.marca, r.modelo, r.ano].filter(Boolean).join(' '),
         pedido: { num: r.pedidoNum, id: r.pedidoId, dataVenda: r.dataVenda, clienteNome: r.clienteNome || r.clienteRegistro || null, canal: r.canal, situacao: r.situacao },
         estornado: { precoML: Number(r.precoML || 0), valorLiq: Number(r.valorLiq || 0), valorFrete: Number(r.valorFrete || 0), valorTaxas: Number(r.valorTaxas || 0) },
