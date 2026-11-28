@@ -401,9 +401,7 @@ function DevolucoesTab() {
                   {it.tipo ? <span title={it.tipo.observacao || undefined} style={{ fontSize: 11, fontWeight: 700, padding: '2px 10px', borderRadius: 99, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>{it.tipo.nome}</span> : <span style={{ fontSize: 11, fontWeight: 600, padding: '2px 10px', borderRadius: 99, background: 'var(--white)', color: 'var(--gray-500)', border: '1px dashed var(--border)' }}>Sem motivo</span>}
                   {podeRevisar ? <button onClick={() => setMotivoDe(it)} style={{ ...s.btn, background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700 }}>{it.tipo ? 'Alterar motivo' : 'Informar motivo'}</button> : null}
                   {podeRevisar && it.status === 'em_revisao' ? <button onClick={() => revisar(it)} disabled={agindo === it.pecaId} style={{ ...s.btn, background: '#ecfdf5', color: '#047857', borderColor: '#a7f3d0', fontWeight: 700 }}>Marcar como revisada</button> : null}
-                  {podeRevisar && it.status === 'em_revisao' ? <button onClick={() => { setPrejuizoDe(it); setMotivoPrej('Defeito'); setObsPrej(''); }} disabled={agindo === it.pecaId} style={{ ...s.btn, background: '#fef2f2', color: '#b91c1c', borderColor: '#fecaca', fontWeight: 700 }}>Enviar para Prejuízo</button> : null}
-                  <button type="button" onClick={() => imprimirEtiqueta(it)} disabled={imprimindo === it.pecaId} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)', fontWeight: 700 }}>{imprimindo === it.pecaId ? 'Preparando...' : '🖨️ Imprimir etiqueta'}</button>
-                </div>
+                  {podeRevisar && it.status === 'em_revisao' ? <button onClick={() => { setPrejuizoDe(it); setMotivoPrej('Defeito'); setObsPrej(''); }} disabled={agindo === it.pecaId} style={{ ...s.btn, background: '#fef2f2', color: '#b91c1c', borderColor: '#fecaca', fontWeight: 700 }}>Enviar para Prejuízo</button> : null}                </div>
                 {it.status === 'em_revisao' && it.blingSaida === false ? (
                   <div style={{ fontSize: 12, color: '#b45309', marginTop: 6 }}>⚠ Estoque do Bling ainda não foi atualizado{it.blingSaidaErro ? ` (${it.blingSaidaErro})` : ''}. {podeRevisar ? <button onClick={() => tentarBling(it)} disabled={agindo === it.pecaId} style={{ background: 'none', border: 'none', color: 'var(--blue-500)', textDecoration: 'underline', cursor: 'pointer', padding: 0, fontSize: 12 }}>Tentar de novo</button> : null}</div>
                 ) : null}
@@ -412,6 +410,7 @@ function DevolucoesTab() {
                 <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: isPhone ? 10 : 22, marginTop: 8, padding: '8px 14px', borderRadius: 8, background: '#eff6ff', border: '1px solid #bfdbfe' }}>
                   {campo('Caixa', it.localizacao || 'Sem caixa', it.localizacao ? '#1e3a8a' : '#b45309')}
                   {campo('Posição de armazenagem', it.armazenagem || 'Não configurada', it.armazenagem ? '#1e3a8a' : '#b45309')}
+                  <button type="button" onClick={() => imprimirEtiqueta(it)} disabled={imprimindo === it.pecaId} style={{ ...s.btn, alignSelf: 'center', background: 'var(--white)', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700, whiteSpace: 'nowrap' }}>{imprimindo === it.pecaId ? 'Preparando...' : '🖨️ Imprimir etiqueta'}</button>
                 </div>
               </div>
               <div style={{ fontSize: 12, color: 'var(--gray-500)', textAlign: isPhone ? 'left' : 'right' }}>
