@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { z } from 'zod';
 import { syncDetranEtiquetaBling } from '../lib/sync-bling-detran';
+import { validarCartelaParaMoto } from '../lib/detranEtiquetasCompradas';
 import PDFDocument from 'pdfkit';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 import { LOGO_BASE64 } from '../assets/logo-base64';
@@ -957,6 +958,22 @@ motosRouter.post('/:id/detran-cartela', requireMotosAction('etiqueta'), async (r
     // ja que MotoDetranPosicao so guarda a cartela corrente).
     const motoAntes = await prisma.moto.findUnique({ where: { id: motoId }, select: { detranCartelaId: true } });
     const cartelaIdEfetivo = (typeof cartelaId === 'string' ? cartelaId.trim().toUpperCase() : '') || motoAntes?.detranCartelaId || '';
+
+    // Cartela nova (ou trocada) precisa bater com a listagem comprada. A que a moto ja tinha nao e revalidada.
+    const cartelaAnterior = String(motoAntes?.detranCartelaId || '').trim().toUpperCase();
+    if (cartelaIdEfetivo && cartelaIdEfetivo.toUpperCase() !== cartelaAnterior) {
+      const erroCartela = await validarCartelaParaMoto(cartelaIdEfetivo, motoId);
+      if (erroCartela) return res.status(400).json({ ok: false, error: erroCartela });
+      // Troca antes de qualquer uso: a cartela anterior sem nenhuma posicao gravada sai do historico (volta a ficar disponivel).
+      if (cartelaAnterior) {
+        await prisma.$executeRaw`
+          DELETE FROM "Cartela" c
+          WHERE c."motoId" = ${motoId} AND UPPER(c."cartelaId") = ${cartelaAnterior} AND c."ativa" = true
+            AND NOT EXISTS (SELECT 1 FROM "CartelaPosicao" cp WHERE cp."cartelaRegistroId" = c."id")
+        `;
+      }
+    }
+
     let cartelaRegistro: { id: number } | null = null;
     if (cartelaIdEfetivo) {
       // find-or-create via raw SQL (tabela nova — tolera client Prisma local desatualizado).

@@ -140,6 +140,36 @@ export async function listarCompradas(f: { situacao?: string; tipo?: string; bus
   return { resumo, itens, total: todas.length };
 }
 
+// Valida o ID de cartela que vai ser atribuido a uma moto: precisa ser uma cartela de MOTO da listagem comprada, nao danificada
+// e nao usada por outra moto. So cobra se a listagem ja tem cartelas de moto importadas. Devolve a mensagem de erro (ou null).
+export async function validarCartelaParaMoto(cartelaBruta: any, motoId: number): Promise<string | null> {
+  await garantirTabelaCompradas();
+  const numero = normalizarEtiqueta(cartelaBruta);
+  if (!numero) return null;
+
+  const outraMoto = await prisma.moto.findFirst({
+    where: { id: { not: motoId }, detranCartelaId: { equals: numero, mode: 'insensitive' } },
+    select: { marca: true, modelo: true, ano: true },
+  });
+  const outroRegistro = outraMoto ? [] : await prisma.$queryRawUnsafe<any[]>(
+    `SELECT m."marca", m."modelo", m."ano" FROM "Cartela" c JOIN "Moto" m ON m."id" = c."motoId" WHERE UPPER(c."cartelaId") = $1 AND c."motoId" <> $2`,
+    numero, motoId,
+  ).catch(() => [] as any[]);
+  const dona: any = outraMoto || outroRegistro[0];
+  if (dona) return `A cartela ${numero} ja esta atribuida a moto ${[dona.marca, dona.modelo, dona.ano].filter(Boolean).join(' ')}.`;
+
+  const total = await prisma.$queryRawUnsafe<any[]>(`SELECT COUNT(*)::int AS n FROM "DetranEtiquetaComprada" WHERE "tipoVeiculo" = 'MOTO'`);
+  if (!Number(total[0]?.n)) return null;
+  const linhas = await prisma.$queryRawUnsafe<any[]>(
+    `SELECT "tipoVeiculo","descartadaEm","descarteMotivo" FROM "DetranEtiquetaComprada" WHERE "numero" = $1`, numero,
+  );
+  const linha = linhas[0];
+  if (!linha) return `A cartela ${numero} nao consta na listagem de etiquetas compradas. Confira o numero ou importe a listagem atualizada em Etiquetas Detran.`;
+  if (txt(linha.tipoVeiculo) !== 'MOTO') return `O numero ${numero} consta na listagem comprada, mas nao e uma cartela de moto.`;
+  if (linha.descartadaEm) return `A cartela ${numero} foi marcada como danificada${txt(linha.descarteMotivo) ? ` (${txt(linha.descarteMotivo)})` : ''} e nao pode ser usada.`;
+  return null;
+}
+
 // Motos cadastradas que ainda nao tem cartela atribuida (sem ID de cartela no cadastro e sem Cartela ativa):
 // cada uma vai consumir 1 cartela de moto do saldo disponivel.
 export async function motosSemCartela() {

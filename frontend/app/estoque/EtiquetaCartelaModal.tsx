@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 import { useEffect, useRef, useState } from 'react';
 import { API_BASE } from '@/lib/api-base';
 
@@ -78,6 +78,7 @@ export default function EtiquetaCartelaModal({ motoId, motoLabel, onClose, onSav
   const [posicoes, setPosicoes] = useState<PosicaoState[]>(
     DETRAN_TIPOS.map(() => ({ status: '', skuId: '', skuDescricao: '', skuDisponivel: null }))
   );
+  const [cartelaSalva, setCartelaSalva] = useState(''); // ID ja gravado na moto
   const [saving, setSaving] = useState(false);
   const [loadingExistentes, setLoadingExistentes] = useState(false);
   const [buscaAberta, setBuscaAberta] = useState<number | null>(null);
@@ -121,6 +122,7 @@ export default function EtiquetaCartelaModal({ motoId, motoLabel, onClose, onSav
 
       // Prefixo salvo na moto tem prioridade
       if (dataCartela.cartelaId) prefixoEncontrado = dataCartela.cartelaId;
+      setCartelaSalva(String(dataCartela.cartelaId || '').trim().toUpperCase());
 
       if (posicoesSalvas.length > 0) {
         for (const pos of posicoesSalvas) {
@@ -342,8 +344,9 @@ export default function EtiquetaCartelaModal({ motoId, motoLabel, onClose, onSav
         }
       }
 
-      if (!posicoesParaSalvar.length) {
-        alert('Nenhuma posição com status, SKU ou remoção para salvar.');
+      // Permite gravar so o ID da cartela na moto, antes de existir qualquer SKU ou status.
+      if (!posicoesParaSalvar.length && !cartelaAlterada) {
+        alert('Nada para salvar: informe o ID da cartela ou defina status/SKU em alguma posição.');
         setSaving(false);
         return;
       }
@@ -360,7 +363,9 @@ export default function EtiquetaCartelaModal({ motoId, motoLabel, onClose, onSav
       const comSku = posicoesParaSalvar.filter(p => p.idPeca && p.etiqueta).length;
       const semSku = posicoesParaSalvar.filter(p => !p.etiqueta).length;
       const removidos = Object.keys(skusRemovidos).length;
-      alert(`✓ Salvo! ${comSku} peça(s) atualizada(s) no Bling${semSku > 0 ? ` · ${semSku} Inexistente(s) registrado(s)` : ''}${removidos > 0 ? ` · ${removidos} etiqueta(s) removida(s)` : ''}.`);
+      alert(posicoesParaSalvar.length
+        ? `✓ Salvo! ${comSku} peça(s) atualizada(s) no Bling${semSku > 0 ? ` · ${semSku} Inexistente(s) registrado(s)` : ''}${removidos > 0 ? ` · ${removidos} etiqueta(s) removida(s)` : ''}.`
+        : `✓ Cartela ${cartelaId.trim()} salva na moto.`);
 
       onSaved();
       onClose();
@@ -372,6 +377,7 @@ export default function EtiquetaCartelaModal({ motoId, motoLabel, onClose, onSav
 
   const preenchidas = posicoes.filter(p => p.skuId).length;
   const comStatus = posicoes.filter(p => p.status).length;
+  const cartelaAlterada = Boolean(cartelaId.trim()) && cartelaId.trim() !== cartelaSalva;
 
   async function gerarPdf() {
     const jsPDFModule = await import('jspdf');
@@ -737,9 +743,9 @@ export default function EtiquetaCartelaModal({ motoId, motoLabel, onClose, onSav
               style={{ padding: '8px 18px', borderRadius: 7, fontSize: 13, fontWeight: 500, cursor: 'pointer', border: '1px solid var(--border)', background: 'var(--white)', color: 'var(--gray-600)', fontFamily: 'Inter, sans-serif', width: isPhone ? '100%' : undefined }}>
               Cancelar
             </button>
-            <button onClick={salvar} disabled={saving || (!preenchidas && !comStatus && Object.keys(skusRemovidos).length === 0)}
+            <button onClick={salvar} disabled={saving || loadingExistentes || (!preenchidas && !comStatus && !cartelaAlterada && Object.keys(skusRemovidos).length === 0)}
               style={{ padding: '8px 22px', borderRadius: 7, fontSize: 13, fontWeight: 600, cursor: 'pointer', border: 'none', background: '#1d4ed8', color: '#fff', fontFamily: 'Inter, sans-serif', opacity: saving ? 0.6 : 1, width: isPhone ? '100%' : undefined }}>
-              {saving ? 'Salvando...' : Object.keys(skusRemovidos).length > 0 && !preenchidas ? `Remover ${Object.keys(skusRemovidos).length} etiqueta(s)` : `Salvar ${preenchidas} peça(s)`}
+              {saving ? 'Salvando...' : Object.keys(skusRemovidos).length > 0 && !preenchidas ? `Remover ${Object.keys(skusRemovidos).length} etiqueta(s)` : cartelaAlterada && !preenchidas ? 'Salvar cartela' : `Salvar ${preenchidas} peça(s)`}
             </button>
           </div>
         </div>
