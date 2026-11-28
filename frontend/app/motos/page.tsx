@@ -275,7 +275,9 @@ const MOTO_FOTO_RECOMPRESS_THRESHOLD = Math.round(1.15 * 1024 * 1024);
 function buildAnexoFileName(prefixo: string | undefined, label: string, originalName: string) {
   const ext = originalName.includes('.') ? '.' + originalName.split('.').pop() : '';
   if (!prefixo) return originalName;
-  return `${prefixo}_${label}${ext}`;
+  // mesma limpeza do backend: tira caracteres invalidos e o ponto final do rotulo ("Foto Lateral Dir.")
+  const rotulo = label.replace(/[\\/:*?"<>|]/g, '').replace(/\.+$/, '').trim();
+  return `${prefixo}_${rotulo}${ext}`;
 }
 
 async function downloadMotoAttachment(motoId: number, key: string, attachment: { name: string; dataUrl?: string } | null, prefixo?: string, label?: string) {
@@ -997,6 +999,9 @@ function AnexosMotoModal({ open, moto, prefixo, loading, data, saving, onClose, 
     } else {
       dataUrl = await fileToDataUrl(file);
     }
+    // ja mostra o nome padronizado (PREFIXO_Rotulo.ext), o mesmo que o backend grava e o download usa
+    const campo = MOTO_ANEXO_FIELDS.find((item) => item.key === key);
+    if (campo) name = buildAnexoFileName(prefixo, campo.label, name);
     setLocalError('');
     setForm((current) => ({ ...current, [key]: { name, dataUrl } }));
     setChangedKeys((current) => Array.from(new Set([...current, key])));

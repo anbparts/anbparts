@@ -655,9 +655,32 @@ function sanitizeAnexoFilenamePart(value: string): string {
   return String(value || '').replace(/[\\/:*?"<>|]/g, '').replace(/\.+$/, '').trim();
 }
 
-// Monta o nome de download renomeado: PREFIXO_Rotulo.ext.
-// Prefixo vem do Bling (confiavel no backend); rotulo vem do front; extensao do arquivo original.
-// Sem prefixo ou sem rotulo, devolve o nome original (nunca quebra o download).
+// Rotulo de cada anexo (o mesmo da tela Anexos da moto), usado pra padronizar o nome ja no upload.
+const MOTO_ANEXO_LABELS: Record<string, string> = {
+  nfeLeilao: 'NF-e Leilao',
+  atpve: 'ATPV-e',
+  reciboLeilao: 'Recibo Leilao',
+  baixaDetran: 'Baixa Detran',
+  registroDetran: 'Registro Detran',
+  laudoTecnicoEtiquetas: 'Laudo Tecnico Etiquetas',
+  laudoTecnicoEtiquetasComplementar: 'Laudo Tecnico Etiquetas Complementar',
+  nfeEntrada: 'NF-e Entrada',
+  certBaixa: 'Certificado de Baixa',
+  recibo: 'Recibo',
+  editalLeilao: 'Edital do Leilao',
+  laudoDescaracterizacao: 'Laudo de Descaracterizacao',
+  fotoDianteira: 'Foto Dianteira',
+  fotoTraseira: 'Foto Traseira',
+  fotoLateralDireita: 'Foto Lateral Dir.',
+  fotoLateralEsquerda: 'Foto Lateral Esq.',
+  fotoPainel: 'Foto Painel',
+  fotoChassi: 'Foto Chassi',
+  fotoNumeroMotor: 'Num. do Motor',
+};
+
+// Monta o nome padronizado do anexo (upload e download): PREFIXO_Rotulo.ext.
+// Prefixo vem do Bling (confiavel no backend); extensao do arquivo original.
+// Sem prefixo ou sem rotulo, devolve o nome original (nunca quebra o upload/download).
 async function buildAnexoDownloadName(motoId: number, label: string, originalName: string): Promise<string> {
   const cleanLabel = sanitizeAnexoFilenamePart(label);
   if (!cleanLabel) return originalName;
@@ -719,7 +742,8 @@ motosRouter.patch('/:id/anexos/:key', requireMotosAction('editar'), async (req, 
       return res.status(400).json({ error: 'Anexo invalido' });
     }
 
-    await upsertMotoAnexo(motoId, key, String(name), String(dataUrl));
+    const nome = await buildAnexoDownloadName(motoId, MOTO_ANEXO_LABELS[key] || '', String(name));
+    await upsertMotoAnexo(motoId, key, nome, String(dataUrl));
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -750,7 +774,8 @@ motosRouter.put('/:id/anexos', requireMotosAction('editar'), async (req, res, ne
     // Upsert dos anexos enviados na tabela (comprime PDFs; imagens passam intactas).
     for (const [key, att] of Object.entries(anexosAtualizados)) {
       const dataUrl = await compressPdfDataUrl(att.dataUrl);
-      await upsertMotoAnexo(motoId, key, att.name, dataUrl);
+      const nome = await buildAnexoDownloadName(motoId, MOTO_ANEXO_LABELS[key] || '', att.name);
+      await upsertMotoAnexo(motoId, key, nome, dataUrl);
     }
     // Remove os marcados.
     for (const key of removidos) {
