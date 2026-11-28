@@ -57,6 +57,7 @@ import { errorMiddleware } from './middlewares/error';
 import { startFotosPendentesWhatsappScheduler } from './lib/fotos-pendentes-whatsapp';
 import { startFotosDrivePendentesScheduler } from './lib/fotos-drive-aviso';
 import { startDetranBaixaDigestScheduler } from './lib/detran-baixa-digest';
+import { startDetranAtivacaoDigestScheduler } from './lib/detran-ativacao-digest';
 import { startReversaoPrecoDescontoScheduler } from './lib/reversao-preco-desconto';
 
 // Sem esses handlers, uma promise rejeitada sem .catch() em QUALQUER lugar do processo
@@ -147,6 +148,7 @@ app.listen(port, () => {
   startFotosPendentesWhatsappScheduler();
   startFotosDrivePendentesScheduler();
   startDetranBaixaDigestScheduler();
+  startDetranAtivacaoDigestScheduler();
   startReversaoPrecoDescontoScheduler();
   startMonitorConexoesScheduler();
   startOlxScheduler();

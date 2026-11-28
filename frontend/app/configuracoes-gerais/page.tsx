@@ -207,7 +207,7 @@ export default function ConfiguracoesGeraisPage() {
 
         <div style={{ ...s.card, background: '#fff7ed', borderColor: '#fed7aa' }}>
           <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--gray-800)', marginBottom: 6 }}>Processo: Baixa Etiqueta DETRAN</div>
-          <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 14 }}>Quando ativo, a rotina roda no intervalo abaixo, junta TODAS as pecas vendidas com etiqueta ainda pendente de baixa num UNICO e-mail e avisa so 1x por etiqueta (nao repete). Se a etiqueta for baixada e a peca voltar a ficar pendente no futuro, avisa de novo.</div>
+          <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 14 }}>Quando ativo, a rotina roda no intervalo abaixo, junta TODAS as pecas vendidas com etiqueta ainda pendente de baixa num UNICO e-mail e avisa so 1x por etiqueta (nao repete). Se a etiqueta for baixada e a peca voltar a ficar pendente no futuro, avisa de novo. O e-mail de ativacao de etiqueta avulsa tambem e agrupado: junta as etiquetas e envia quando a primeira da fila completa o mesmo tempo abaixo (vale mesmo com a baixa pausada).</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
             <div>
               <label style={s.label}>Verificacao e email ativos</label>

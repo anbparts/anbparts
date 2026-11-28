@@ -7,7 +7,7 @@ import { blingReq, fetchBlingProductDetailById, findBlingProductsByCodes, resolv
 import { criarPastaPreCadastro, renomearPastaPreCadastro } from './google-drive';
 import { mercadoLivreReq, getMercadoLivreItemPermalink } from '../lib/mercado-livre';
 import { nuvemReq, buscarProdutoNuvemshopPorSku } from './nuvemshop';
-import { sendDetranAtivacaoEmailIfNeeded } from '../lib/detran-alert';
+import { enfileirarEmailAtivacao } from '../lib/detran-ativacao-digest';
 import { sugerirShopeeCategoriaId } from '../lib/shopeeCategoria';
 import { sugerirMagaluCategoriaId } from '../lib/magaluCategoriaResolver';
 import { sugerirNuvemshopCategoriaId } from '../lib/nuvemshopCategoria';
@@ -1593,7 +1593,7 @@ cadastroRouter.post('/:id/finalizar', requireCadastroAction('criar_bling'), asyn
       await prisma.cadastroPeca.update({ where: { id }, data: { status: 'cadastrado' } });
       await aplicarCategoriaAoFinalizar(cadastro); // categoria da Curva ABC automatica (sem IA); nunca trava a finalizacao
 
-      // Etiqueta avulsa recém-criada precisa de ativação no DETRAN → dispara o e-mail (best-effort).
+      // Etiqueta avulsa recém-criada precisa de ativação no DETRAN → entra na fila do e-mail agrupado (best-effort).
       const tiposCadastroEtq = await lerTiposEtiqueta(id, true);
       if (cadastro.tipoPecaAvulsa || Object.keys(tiposCadastroEtq).length) {
         try {
@@ -1616,6 +1616,7 @@ cadastroRouter.post('/:id/finalizar', requireCadastroAction('criar_bling'), asyn
               .filter(Boolean)
               .filter((etq: string) => !ehCartelaDaMoto(etq))
               .map((etq: string) => ({
+                pecaId: p.id,
                 idPeca: p.idPeca,
                 descricao: p.descricao,
                 etiqueta: etq,
@@ -1628,7 +1629,7 @@ cadastroRouter.post('/:id/finalizar', requireCadastroAction('criar_bling'), asyn
                 notaFiscalEntradaData: motoAtivacao?.notaFiscalEntradaData || null,
               })),
           );
-          await sendDetranAtivacaoEmailIfNeeded(itensAtivacao);
+          await enfileirarEmailAtivacao(itensAtivacao);
         } catch (err) {
           console.error('[ativacao-email] falha ao enviar alerta de ativacao:', err);
         }

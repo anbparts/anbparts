@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { syncDetranEtiquetaBling } from '../lib/sync-bling-detran';
 import { spDayStart, spDayEnd } from '../lib/timezone';
-import { sendDetranAtivacaoEmailIfNeeded } from '../lib/detran-alert';
+import { enfileirarEmailAtivacao } from '../lib/detran-ativacao-digest';
 import { calcularTipoPeca, carregarCartelaMap } from './etiquetas-detran';
 import { validarEtiquetasParaSku } from '../lib/detranEtiquetasCompradas';
 import { registrarDevolucoes, registroDePeca } from '../lib/devolucao-historico';
@@ -309,7 +309,8 @@ export async function atribuirNovaEtiquetaPeca(pecaId: number, novaEtiquetaBruta
     if (ehAvulsa && tipoPecaParaAtivacao) {
       try {
         const nfDev = await (await import('../lib/devolucao-historico')).nfEntradaDevolucaoParaAtivacao(peca.id).catch(() => null);
-        await sendDetranAtivacaoEmailIfNeeded([{
+        await enfileirarEmailAtivacao([{
+          pecaId: peca.id,
           idPeca: peca.idPeca,
           descricao: peca.descricao,
           etiqueta: novaEtiqueta,
