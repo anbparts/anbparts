@@ -69,7 +69,11 @@ function fmtDate(value: string) {
 
 type RelatorioViewportMode = 'phone' | 'tablet-portrait' | 'tablet-landscape' | 'desktop';
 
-function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; onClose: () => void; onSaved: () => void }) {
+function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedido: PedidoGroup; onClose: () => void; onSaved: () => void }) {
+  const [pedido, setPedido] = useState(pedidoInicial);
+  const [carregandoPedido, setCarregandoPedido] = useState(true);
+  const [taxaModo, setTaxaModo] = useState<'valor' | 'pct'>('valor');
+  const [taxa, setTaxa] = useState('');
   const [freteAtualizado, setFreteAtualizado] = useState('');
   const [valorAdicional, setValorAdicional] = useState('');
   const [saving, setSaving] = useState(false);
@@ -84,35 +88,78 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
     return () => mq.removeEventListener('change', sync);
   }, []);
 
+  // O relatorio pode estar filtrado por ID Peca: carrega o pedido inteiro, que e a base do calculo.
+  useEffect(() => {
+    let cancelado = false;
+    (async () => {
+      try {
+        const resp = await fetch(`${API}/bling/relatorio-vendas?pedido=${encodeURIComponent(pedidoInicial.pedidoNum)}`, { credentials: 'include' });
+        const data = await resp.json();
+        const completo = (data.pedidos || []).find((p: PedidoGroup) => p.pedidoNum === pedidoInicial.pedidoNum);
+        if (!completo) throw new Error('Pedido nao encontrado');
+        if (!cancelado) setPedido(completo);
+      } catch {
+        if (!cancelado) setErr('Não foi possível carregar o pedido completo. Feche e tente novamente.');
+        return;
+      }
+      if (!cancelado) setCarregandoPedido(false);
+    })();
+    return () => { cancelado = true; };
+  }, [pedidoInicial.pedidoNum]);
+
+  const totalPrecoML = pedido.itens.reduce((s, i) => roundMoney(s + i.precoML), 0);
   const freteTotalAtual = pedido.itens.reduce((s, i) => roundMoney(s + i.valorFrete), 0);
+  const taxaTotalAtual = pedido.itens.reduce((s, i) => roundMoney(s + i.valorTaxas), 0);
+  const liquidoAtual = pedido.itens.reduce((s, i) => roundMoney(s + i.valorLiq), 0);
 
   let previewNovoFrete: number | null = null;
   if (freteAtualizado !== '') {
-    previewNovoFrete = Math.max(0, Number(freteAtualizado) || 0);
+    previewNovoFrete = Math.max(0, roundMoney(Number(freteAtualizado) || 0));
   } else if (valorAdicional !== '') {
     previewNovoFrete = roundMoney(freteTotalAtual + Math.max(0, Number(valorAdicional) || 0));
   }
 
+  let previewNovaTaxa: number | null = null;
+  if (taxa !== '') {
+    const n = Math.max(0, Number(taxa) || 0);
+    previewNovaTaxa = taxaModo === 'valor' ? roundMoney(n) : roundMoney(totalPrecoML * n / 100);
+  }
+
+  const temAjuste = previewNovoFrete !== null || previewNovaTaxa !== null;
+  const previewLiquido = roundMoney(totalPrecoML - (previewNovaTaxa ?? taxaTotalAtual) - (previewNovoFrete ?? freteTotalAtual));
+  const pctDoPreco = (v: number) => fmtShareOfPriceML(v, totalPrecoML);
+
+  function trocarModoTaxa(modo: 'valor' | 'pct') {
+    if (modo === taxaModo) return;
+    setTaxaModo(modo);
+    setTaxa('');
+  }
+
   async function salvar() {
-    if (freteAtualizado === '' && valorAdicional === '') {
-      setErr('Informe o Frete Atualizado ou o Valor Adicional de Frete.');
+    if (!temAjuste) {
+      setErr('Informe a taxa da venda ou o frete.');
+      return;
+    }
+    if (previewNovaTaxa !== null && previewNovaTaxa > totalPrecoML) {
+      setErr('A taxa não pode ser maior que o Preço ML do pedido.');
       return;
     }
     setSaving(true);
     setErr('');
     try {
       const body: any = { pedidoNum: pedido.pedidoNum };
+      if (taxa !== '') body[taxaModo === 'valor' ? 'taxaValor' : 'taxaPct'] = Number(taxa);
       if (freteAtualizado !== '') body.freteAtualizado = Number(freteAtualizado);
-      else body.valorAdicional = Number(valorAdicional);
+      else if (valorAdicional !== '') body.valorAdicional = Number(valorAdicional);
 
-      const resp = await fetch(`${API}/bling/ajustar-frete-pedido`, {
+      const resp = await fetch(`${API}/bling/ajustar-valores-pedido`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       const data = await resp.json();
-      if (!data.ok) throw new Error(data.error || 'Erro ao ajustar frete');
+      if (!data.ok) throw new Error(data.error || 'Erro ao ajustar valores');
       onSaved();
       onClose();
     } catch (e: any) {
@@ -121,15 +168,20 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
     setSaving(false);
   }
 
+  const secao: any = { fontSize: 11, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '0.7px', marginBottom: 10 };
+  const toggle = (modo: 'valor' | 'pct', texto: string) => (
+    <button type="button" onClick={() => trocarModoTaxa(modo)} style={{ padding: '7px 16px', fontSize: 13, fontWeight: 600, cursor: 'pointer', border: 'none', background: taxaModo === modo ? 'var(--blue-500)' : 'var(--white)', color: taxaModo === modo ? '#fff' : 'var(--gray-600)' }}>{texto}</button>
+  );
+
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(10,10,10,.45)', zIndex: 300, display: 'flex', alignItems: isPhone ? 'stretch' : 'center', justifyContent: 'center', padding: isPhone ? 0 : 24, backdropFilter: 'blur(2px)' }}>
-      <div style={{ background: 'var(--white)', border: '1px solid var(--border)', borderRadius: isPhone ? 0 : 16, width: '100%', maxWidth: isPhone ? undefined : 580, maxHeight: isPhone ? '100dvh' : '90vh', minHeight: isPhone ? '100dvh' : undefined, display: 'flex', flexDirection: 'column', boxShadow: '0 12px 32px rgba(0,0,0,.12)', overflow: 'hidden' }}>
+      <div style={{ background: 'var(--white)', border: '1px solid var(--border)', borderRadius: isPhone ? 0 : 16, width: '100%', maxWidth: isPhone ? undefined : 660, maxHeight: isPhone ? '100dvh' : '90vh', minHeight: isPhone ? '100dvh' : undefined, display: 'flex', flexDirection: 'column', boxShadow: '0 12px 32px rgba(0,0,0,.12)', overflow: 'hidden' }}>
 
         {/* Header */}
         <div style={{ padding: isPhone ? '16px 14px 12px' : '18px 22px 14px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
           <div>
-            <div style={{ fontSize: isPhone ? 15 : 16, fontWeight: 700, color: 'var(--gray-800)' }}>Ajustar Frete — Pedido #{pedido.pedidoNum}</div>
-            <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 2 }}>Frete total atual: <strong>{fmtMoney(freteTotalAtual)}</strong></div>
+            <div style={{ fontSize: isPhone ? 15 : 16, fontWeight: 700, color: 'var(--gray-800)' }}>Ajustar Valores — Pedido #{pedido.pedidoNum}</div>
+            <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 2 }}>Taxa atual: <strong>{fmtMoney(taxaTotalAtual)}</strong> ({pctDoPreco(taxaTotalAtual)}) · Frete atual: <strong>{fmtMoney(freteTotalAtual)}</strong></div>
           </div>
           <button onClick={onClose} style={{ width: 30, height: 30, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--white)', cursor: 'pointer', fontSize: 16, flexShrink: 0 }}>×</button>
         </div>
@@ -148,15 +200,14 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
                   <div key={item.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 12px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--blue-500)' }}>{item.idPeca}</span>
-                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-700)', whiteSpace: 'nowrap' }}>{fmtMoney(item.valorFrete)}</span>
-                    </div>
+                                          </div>
                     <div style={{ fontSize: 12, color: 'var(--gray-600)', lineHeight: 1.4, marginBottom: 4 }}>{item.descricao}</div>
-                    <div style={{ fontSize: 11, color: 'var(--gray-400)' }}>Preço ML: {fmtMoney(item.precoML)}</div>
+                    <div style={{ fontSize: 11, color: 'var(--gray-400)' }}>Preço ML: {fmtMoney(item.precoML)} · Taxa: {fmtMoney(item.valorTaxas)} · Frete: {fmtMoney(item.valorFrete)}</div>
                   </div>
                 ))}
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--gray-50)', borderRadius: 8, border: '1px solid var(--border)' }}>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--gray-700)' }}>Total do Pedido</span>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--gray-700)' }}>{fmtMoney(freteTotalAtual)}</span>
+                <div style={{ padding: '8px 12px', background: 'var(--gray-50)', borderRadius: 8, border: '1px solid var(--border)', fontSize: 12, fontWeight: 700, color: 'var(--gray-700)' }}>
+                  <div>Total do Pedido</div>
+                  <div style={{ marginTop: 3, fontSize: 11 }}>Preço ML: {fmtMoney(totalPrecoML)} · Taxa: {fmtMoney(taxaTotalAtual)} · Frete: {fmtMoney(freteTotalAtual)}</div>
                 </div>
               </div>
             ) : (
@@ -164,7 +215,7 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
                   <tr style={{ background: 'var(--gray-50)', borderBottom: '1px solid var(--border)' }}>
-                    {['ID Peça', 'Descrição', 'Preço ML', 'Frete atual'].map((h) => (
+                    {['ID Peça', 'Descrição', 'Preço ML', 'Taxa atual', 'Frete atual'].map((h) => (
                       <th key={h} style={{ padding: '7px 10px', textAlign: 'left', fontWeight: 600, color: 'var(--gray-600)', whiteSpace: 'nowrap' }}>{h}</th>
                     ))}
                   </tr>
@@ -175,11 +226,14 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
                       <td style={{ padding: '7px 10px', color: 'var(--blue-500)', fontWeight: 600, whiteSpace: 'nowrap' }}>{item.idPeca}{item.brinde && <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 800, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 999, padding: '1px 7px' }}>BRINDE</span>}</td>
                       <td style={{ padding: '7px 10px', color: 'var(--gray-700)' }}>{item.descricao}</td>
                       <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>{fmtMoney(item.precoML)}</td>
+                      <td style={{ padding: '7px 10px', whiteSpace: 'nowrap', color: 'var(--gray-700)' }}>{fmtMoney(item.valorTaxas)}</td>
                       <td style={{ padding: '7px 10px', whiteSpace: 'nowrap', color: 'var(--gray-700)' }}>{fmtMoney(item.valorFrete)}</td>
                     </tr>
                   ))}
                   <tr style={{ background: 'var(--gray-50)' }}>
-                    <td colSpan={3} style={{ padding: '8px 10px', fontWeight: 700, fontSize: 12, color: 'var(--gray-700)' }}>Total do Pedido</td>
+                    <td colSpan={2} style={{ padding: '8px 10px', fontWeight: 700, fontSize: 12, color: 'var(--gray-700)' }}>Total do Pedido</td>
+                    <td style={{ padding: '8px 10px', fontWeight: 700, color: 'var(--gray-700)', whiteSpace: 'nowrap' }}>{fmtMoney(totalPrecoML)}</td>
+                    <td style={{ padding: '8px 10px', fontWeight: 700, color: 'var(--gray-700)', whiteSpace: 'nowrap' }}>{fmtMoney(taxaTotalAtual)}</td>
                     <td style={{ padding: '8px 10px', fontWeight: 700, color: 'var(--gray-700)', whiteSpace: 'nowrap' }}>{fmtMoney(freteTotalAtual)}</td>
                   </tr>
                 </tbody>
@@ -189,6 +243,29 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
 
           {/* Campos de ajuste */}
           <div style={{ padding: isPhone ? '14px' : '16px 22px' }}>
+            <div style={secao}>Taxa da venda</div>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+              <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 7, overflow: 'hidden', flexShrink: 0 }}>
+                {toggle('valor', 'R$')}
+                {toggle('pct', '%')}
+              </div>
+              <input
+                style={{ ...s.input, maxWidth: isPhone ? undefined : 220 }}
+                type="number" step="0.01" min="0" max={taxaModo === 'pct' ? 100 : undefined}
+                placeholder={taxaModo === 'valor' ? 'Ex: 42.50' : 'Ex: 16.5'}
+                value={taxa}
+                onChange={(e) => setTaxa(e.target.value)}
+              />
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 4 }}>
+              {previewNovaTaxa === null
+                ? 'Taxa total do pedido (substitui a atual). O % é calculado sobre o Preço ML.'
+                : taxaModo === 'valor'
+                  ? `Equivale a ${pctDoPreco(previewNovaTaxa)} do Preço ML (${fmtMoney(totalPrecoML)})`
+                  : `Equivale a ${fmtMoney(previewNovaTaxa)} sobre o Preço ML (${fmtMoney(totalPrecoML)})`}
+            </div>
+
+            <div style={{ ...secao, marginTop: 18 }}>Frete</div>
             <div style={{ display: 'grid', gridTemplateColumns: isPhone ? '1fr' : '1fr 1fr', gap: isPhone ? 12 : 14 }}>
               <div>
                 <label style={{ ...s.label, marginBottom: 6 }}>Frete Atualizado (R$)</label>
@@ -214,9 +291,15 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
               </div>
             </div>
 
-            {previewNovoFrete !== null && (
-              <div style={{ marginTop: 14, padding: '10px 14px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, fontSize: 13, color: '#2563eb' }}>
-                Novo frete total: <strong>{fmtMoney(previewNovoFrete)}</strong> (era {fmtMoney(freteTotalAtual)})
+            {temAjuste && (
+              <div style={{ marginTop: 14, padding: '10px 14px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, fontSize: 13, color: '#2563eb', display: 'grid', gap: 3 }}>
+                {previewNovaTaxa !== null && (
+                  <div>Nova taxa total: <strong>{fmtMoney(previewNovaTaxa)}</strong> — {pctDoPreco(previewNovaTaxa)} (era {fmtMoney(taxaTotalAtual)})</div>
+                )}
+                {previewNovoFrete !== null && (
+                  <div>Novo frete total: <strong>{fmtMoney(previewNovoFrete)}</strong> (era {fmtMoney(freteTotalAtual)})</div>
+                )}
+                <div>Valor líquido do pedido: <strong>{fmtMoney(previewLiquido)}</strong> (era {fmtMoney(liquidoAtual)})</div>
               </div>
             )}
 
@@ -227,7 +310,7 @@ function AjustarFreteModal({ pedido, onClose, onSaved }: { pedido: PedidoGroup; 
         {/* Footer */}
         <div style={{ padding: isPhone ? '14px' : '14px 22px 20px', display: 'flex', gap: 8, justifyContent: 'flex-end', borderTop: '1px solid var(--border)', flexDirection: isPhone ? 'column-reverse' : 'row', flexShrink: 0 }}>
           <button onClick={onClose} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-600)', borderColor: 'var(--border)', width: isPhone ? '100%' : undefined, justifyContent: 'center' }}>Cancelar</button>
-          <button onClick={salvar} disabled={saving} style={{ ...s.btn, background: 'var(--ink)', color: '#fff', opacity: saving ? 0.7 : 1, width: isPhone ? '100%' : undefined, justifyContent: 'center' }}>
+          <button onClick={salvar} disabled={saving || carregandoPedido} style={{ ...s.btn, background: 'var(--ink)', color: '#fff', opacity: saving || carregandoPedido ? 0.7 : 1, width: isPhone ? '100%' : undefined, justifyContent: 'center' }}>
             {saving ? 'Salvando...' : 'Confirmar Ajuste'}
           </button>
         </div>
@@ -442,7 +525,7 @@ export default function RelatorioVendasPage() {
   const [buscando, setBuscando] = useState(false);
   const [buscou, setBuscou] = useState(false);
   const [relatorio, setRelatorio] = useState<RelatorioResponse | null>(null);
-  const [ajustarFretePedido, setAjustarFretePedido] = useState<PedidoGroup | null>(null);
+  const [ajustarValoresPedido, setAjustarValoresPedido] = useState<PedidoGroup | null>(null);
   const [brindePedido, setBrindePedido] = useState<PedidoGroup | null>(null);
   const [termoPedido, setTermoPedido] = useState<PedidoGroup | null>(null);
   const [statusReceb, setStatusReceb] = useState<Record<string, string>>({});
@@ -649,10 +732,10 @@ export default function RelatorioVendasPage() {
                   </div>
                   <CanalBadge canal={pedidoGroup.canal} />
                   <button
-                    onClick={() => setAjustarFretePedido(pedidoGroup)}
+                    onClick={() => setAjustarValoresPedido(pedidoGroup)}
                     style={{ ...s.btn, padding: '4px 12px', fontSize: 12, background: '#eff6ff', color: 'var(--blue-500)', borderColor: '#bfdbfe' }}
                   >
-                    Ajustar Frete
+                    Ajustar Valores
                   </button>
                   <button
                     onClick={() => setBrindePedido(pedidoGroup)}
@@ -795,10 +878,10 @@ export default function RelatorioVendasPage() {
         />
       )}
 
-      {ajustarFretePedido && (
-        <AjustarFreteModal
-          pedido={ajustarFretePedido}
-          onClose={() => setAjustarFretePedido(null)}
+      {ajustarValoresPedido && (
+        <AjustarValoresModal
+          pedido={ajustarValoresPedido}
+          onClose={() => setAjustarValoresPedido(null)}
           onSaved={() => { buscarRelatorio(); }}
         />
       )}

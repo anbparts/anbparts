@@ -6844,11 +6844,21 @@ blingRouter.get('/relatorio-vendas', async (req, res, next) => {
   }
 });
 
-// POST /bling/ajustar-frete-pedido — redistribui frete proporcionalmente entre peças de um pedido
-blingRouter.post('/ajustar-frete-pedido', async (req, res, next) => {
+// POST /bling/ajustar-valores-pedido — ajusta taxa da venda (R$ ou %) e/ou frete do pedido, rateando entre as pecas pelo Preco ML
+blingRouter.post('/ajustar-valores-pedido', async (req, res, next) => {
   try {
-    const { pedidoNum, freteAtualizado, valorAdicional } = req.body;
+    const { pedidoNum, freteAtualizado, valorAdicional, taxaValor, taxaPct } = req.body;
     if (!pedidoNum) return res.status(400).json({ error: 'pedidoNum obrigatorio' });
+
+    const informado = (v: any) => v !== undefined && v !== null && v !== '';
+    for (const v of [freteAtualizado, valorAdicional, taxaValor, taxaPct]) {
+      if (informado(v) && !(Number.isFinite(Number(v)) && Number(v) >= 0)) {
+        return res.status(400).json({ error: 'Valor invalido: use numeros maiores ou iguais a zero' });
+      }
+    }
+    const ajustaFrete = informado(freteAtualizado) || informado(valorAdicional);
+    const ajustaTaxa = informado(taxaValor) || informado(taxaPct);
+    if (!ajustaFrete && !ajustaTaxa) return res.status(400).json({ error: 'Informe a taxa da venda ou o frete' });
 
     // Busca todas as peças do pedido
     const pecas = await prisma.peca.findMany({
@@ -6856,66 +6866,65 @@ blingRouter.post('/ajustar-frete-pedido', async (req, res, next) => {
         blingPedidoNum: { equals: String(pedidoNum), mode: 'insensitive' },
         disponivel: false,
         emPrejuizo: false,
-        precoML: { gt: 0 }, // brinde (valores zerados) nao recebe frete
+        precoML: { gt: 0 }, // brinde (valores zerados) nao recebe taxa nem frete
       },
       select: { id: true, precoML: true, valorTaxas: true, valorFrete: true, valorLiq: true },
+      orderBy: { id: 'asc' },
     });
 
     if (!pecas.length) return res.status(404).json({ error: 'Nenhuma peca encontrada para este pedido' });
 
-    // Calcula o frete total atual
-    const freteTotalAtual = pecas.reduce((s, p) => s + roundMoney(toNumber(p.valorFrete)), 0);
+    const totalPrecoML = roundMoney(pecas.reduce((s, p) => s + roundMoney(toNumber(p.precoML)), 0));
+    const freteTotalAtual = roundMoney(pecas.reduce((s, p) => s + roundMoney(toNumber(p.valorFrete)), 0));
+    const taxaTotalAtual = roundMoney(pecas.reduce((s, p) => s + roundMoney(toNumber(p.valorTaxas)), 0));
 
-    // Determina o novo frete total
-    let novoFreteTotalBruto: number;
-    if (freteAtualizado !== undefined && freteAtualizado !== null && freteAtualizado !== '') {
-      novoFreteTotalBruto = Math.max(0, roundMoney(Number(freteAtualizado)));
-    } else if (valorAdicional !== undefined && valorAdicional !== null && valorAdicional !== '') {
-      novoFreteTotalBruto = roundMoney(freteTotalAtual + Math.max(0, Number(valorAdicional)));
-    } else {
-      return res.status(400).json({ error: 'Informe freteAtualizado ou valorAdicional' });
+    const novoFreteTotal = !ajustaFrete ? freteTotalAtual
+      : informado(freteAtualizado) ? roundMoney(Number(freteAtualizado))
+      : roundMoney(freteTotalAtual + Number(valorAdicional));
+
+    const novaTaxaTotal = !ajustaTaxa ? taxaTotalAtual
+      : informado(taxaValor) ? roundMoney(Number(taxaValor))
+      : roundMoney(totalPrecoML * Number(taxaPct) / 100);
+
+    if (ajustaTaxa && novaTaxaTotal > totalPrecoML) {
+      return res.status(400).json({ error: 'A taxa nao pode ser maior que o Preco ML do pedido' });
     }
 
-    // Calcula total de precoML para distribuição proporcional
-    const totalPrecoML = pecas.reduce((s, p) => s + roundMoney(toNumber(p.precoML)), 0);
+    // Rateio proporcional ao Preco ML (mesmo algoritmo da importação); a ultima peça absorve o arredondamento
+    const ratear = (total: number) => {
+      let distribuido = 0;
+      return pecas.map((peca, i) => {
+        const parte = i === pecas.length - 1
+          ? roundMoney(total - distribuido)
+          : roundMoney((roundMoney(toNumber(peca.precoML)) / totalPrecoML) * total);
+        distribuido = roundMoney(distribuido + parte);
+        return parte;
+      });
+    };
+    // O que nao foi informado fica exatamente como esta em cada peça
+    const fretes = ajustaFrete ? ratear(novoFreteTotal) : pecas.map((p) => roundMoney(toNumber(p.valorFrete)));
+    const taxas = ajustaTaxa ? ratear(novaTaxaTotal) : pecas.map((p) => roundMoney(toNumber(p.valorTaxas)));
 
-    // Redistribui proporcionalmente (mesmo algoritmo da importação)
-    let freteDistribuido = 0;
-    const updates: { id: number; valorFrete: number; valorLiq: number }[] = [];
-
-    for (let i = 0; i < pecas.length; i++) {
-      const peca = pecas[i];
-      const precoML = roundMoney(toNumber(peca.precoML));
-      const taxas = roundMoney(toNumber(peca.valorTaxas));
-
-      let novoFrete: number;
-      if (i === pecas.length - 1) {
-        // Última peça absorve a diferença de arredondamento
-        novoFrete = roundMoney(novoFreteTotalBruto - freteDistribuido);
-      } else if (totalPrecoML > 0) {
-        novoFrete = roundMoney((precoML / totalPrecoML) * novoFreteTotalBruto);
-      } else {
-        novoFrete = roundMoney(novoFreteTotalBruto / pecas.length);
-      }
-
-      const novoLiq = roundMoney(precoML - novoFrete - taxas);
-      freteDistribuido = roundMoney(freteDistribuido + novoFrete);
-      updates.push({ id: peca.id, valorFrete: novoFrete, valorLiq: novoLiq });
-    }
+    const updates = pecas.map((peca, i) => ({
+      id: peca.id,
+      valorFrete: fretes[i],
+      valorTaxas: taxas[i],
+      valorLiq: roundMoney(roundMoney(toNumber(peca.precoML)) - fretes[i] - taxas[i]),
+    }));
 
     // Aplica atualizações
-    for (const upd of updates) {
-      await prisma.peca.update({
-        where: { id: upd.id },
-        data: { valorFrete: upd.valorFrete, valorLiq: upd.valorLiq },
-      });
-    }
+    await prisma.$transaction(updates.map((upd) => prisma.peca.update({
+      where: { id: upd.id },
+      data: { valorFrete: upd.valorFrete, valorTaxas: upd.valorTaxas, valorLiq: upd.valorLiq },
+    })));
 
     res.json({
       ok: true,
       pedidoNum,
       freteTotalAnterior: freteTotalAtual,
-      freteTotalNovo: novoFreteTotalBruto,
+      freteTotalNovo: novoFreteTotal,
+      taxaTotalAnterior: taxaTotalAtual,
+      taxaTotalNova: novaTaxaTotal,
       pecasAtualizadas: updates.length,
       itens: updates,
     });
