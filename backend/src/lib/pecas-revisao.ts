@@ -88,7 +88,19 @@ async function unidadesEmPedidosAbertos(base: string): Promise<number> {
        WHERE p."cancelado" = false AND COALESCE(p."situacao",'') !~* '(atendid|concluid|finaliz|faturad|entregue)'
          AND (UPPER(i."sku") = $1 OR UPPER(i."sku") LIKE $1 || '-%')`, base,
     );
-    return Number(rows[0]?.n || 0);
+    let n = Number(rows[0]?.n || 0);
+    if (n > 0) {
+      // unidades ja devolvidas (devolucao parcial) de um pedido ainda em aberto nao estao mais reservadas
+      try {
+        const dev = await prisma.$queryRawUnsafe<Array<{ n: any }>>(
+          `SELECT count(*) AS n FROM "PedidoItemDevolvido" d JOIN "BlingPedido" p ON p."id"::text = d."pedidoId"
+           WHERE p."cancelado" = false AND COALESCE(p."situacao",'') !~* '(atendid|concluid|finaliz|faturad|entregue)'
+             AND (UPPER(d."idPeca") = $1 OR UPPER(d."idPeca") LIKE $1 || '-%')`, base,
+        );
+        n = Math.max(0, n - Number(dev[0]?.n || 0));
+      } catch { /* sem devolucoes parciais */ }
+    }
+    return n;
   } catch { return 0; }
 }
 

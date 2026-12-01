@@ -50,7 +50,7 @@ const s: any = {
   btn: { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 18px', borderRadius: 7, fontSize: 13, fontWeight: 500, cursor: 'pointer', border: '1px solid transparent', fontFamily: 'Inter, sans-serif' },
 };
 
-type ReportItem = { id: number; idPeca: string; descricao: string; dataVenda: string; pedidoId: string | null; pedidoNum: string; motoId: number | null; moto: string | null; precoML: number; valorTaxas: number; valorFrete: number; valorLiq: number; brinde?: boolean; };
+type ReportItem = { id: number; idPeca: string; descricao: string; dataVenda: string; pedidoId: string | null; pedidoNum: string; motoId: number | null; moto: string | null; precoML: number; valorTaxas: number; valorFrete: number; valorLiq: number; brinde?: boolean; sucata?: boolean; };
 type PedidoGroup = { pedidoNum: string; pedidoId: string | null; nomeCliente: string | null; canal?: string | null; dataVenda: string; quantidadeItens: number; subtotalPrecoML: number; subtotalTaxas: number; subtotalFrete: number; subtotalValorLiq: number; itens: ReportItem[]; };
 type TotaisGerais = { totalPedidos: number; totalItens: number; precoML: number; valorTaxas: number; valorFrete: number; valorLiq: number; };
 type RelatorioResponse = { ok: boolean; filtros: any; totaisGerais: TotaisGerais; pedidos: PedidoGroup[]; };
@@ -69,26 +69,10 @@ function fmtDate(value: string) {
 
 type RelatorioViewportMode = 'phone' | 'tablet-portrait' | 'tablet-landscape' | 'desktop';
 
-function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedido: PedidoGroup; onClose: () => void; onSaved: () => void }) {
+// O relatorio pode estar filtrado por ID Peca: os modais trabalham sempre com o pedido inteiro.
+function usePedidoCompleto(pedidoInicial: PedidoGroup, setErr: (msg: string) => void) {
   const [pedido, setPedido] = useState(pedidoInicial);
   const [carregandoPedido, setCarregandoPedido] = useState(true);
-  const [taxaModo, setTaxaModo] = useState<'valor' | 'pct'>('valor');
-  const [taxa, setTaxa] = useState('');
-  const [freteAtualizado, setFreteAtualizado] = useState('');
-  const [valorAdicional, setValorAdicional] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [err, setErr] = useState('');
-  const [isPhone, setIsPhone] = useState(false);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    const sync = () => setIsPhone(mq.matches);
-    sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
-  }, []);
-
-  // O relatorio pode estar filtrado por ID Peca: carrega o pedido inteiro, que e a base do calculo.
   useEffect(() => {
     let cancelado = false;
     (async () => {
@@ -106,6 +90,124 @@ function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedi
     })();
     return () => { cancelado = true; };
   }, [pedidoInicial.pedidoNum]);
+  return { pedido, carregandoPedido };
+}
+
+function DevolucaoParcialModal({ pedido: pedidoInicial, onClose, onSaved }: { pedido: PedidoGroup; onClose: () => void; onSaved: () => void }) {
+  const [selecionados, setSelecionados] = useState<number[]>([]);
+  const [nf, setNf] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const { pedido, carregandoPedido } = usePedidoCompleto(pedidoInicial, setErr);
+
+  const podeDevolver = (item: ReportItem) => !item.brinde && !item.sucata;
+  const elegiveis = pedido.itens.filter(podeDevolver);
+  const marcados = elegiveis.filter((i) => selecionados.indexOf(i.id) >= 0);
+  const totalMarcado = marcados.reduce((s, i) => roundMoney(s + i.precoML), 0);
+
+  function alternar(id: number) {
+    setSelecionados((prev) => (prev.indexOf(id) >= 0 ? prev.filter((x) => x !== id) : [...prev, id]));
+    setErr('');
+  }
+
+  async function confirmar() {
+    if (!marcados.length) { setErr('Selecione ao menos um item.'); return; }
+    const lista = marcados.map((i) => i.idPeca).join(', ');
+    if (!confirm(`Registrar devolução parcial do pedido #${pedido.pedidoNum}?\n\nItens: ${lista}\n\n• A venda desses itens sai do relatório.\n• As peças vão para Pendências > Devoluções (Em revisão).\n• O estoque do Bling é conferido com o do sistema.\n• O pedido NÃO é cancelado no Bling.\n\nEssa ação não é desfeita automaticamente.`)) return;
+    setSaving(true);
+    setErr('');
+    try {
+      const resp = await fetch(`${API}/bling/devolucao-parcial`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pedidoNum: pedido.pedidoNum, pecaIds: marcados.map((i) => i.id), nfDevolucao: nf.trim() }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || `Erro ${resp.status}`);
+      alert([
+        `Devolução registrada: ${lista}.`,
+        'As peças estão em Pendências > Devoluções (Em revisão).',
+        data.etiquetasPendentes ? `Etiqueta Detran pendente em ${data.etiquetasPendentes} peça(s).` : '',
+        data.ajusteBling ? `Bling: ${data.ajusteBling}` : '',
+        data.avisoBling ? `ATENÇÃO: ${data.avisoBling}` : '',
+      ].filter(Boolean).join('\n'));
+      onSaved();
+      onClose();
+    } catch (e: any) {
+      setErr(e.message || 'Erro ao registrar a devolução');
+    }
+    setSaving(false);
+  }
+
+  const bloqueado = saving || carregandoPedido || !marcados.length;
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(10,10,10,.45)', zIndex: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      <div style={{ background: 'var(--white)', border: '1px solid var(--border)', borderRadius: 16, width: '100%', maxWidth: 580, maxHeight: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--gray-800)' }}>Devolução Parcial — Pedido #{pedido.pedidoNum}</div>
+            <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 2 }}>Marque os itens que voltaram. Os demais continuam vendidos.</div>
+          </div>
+          <button onClick={onClose} style={{ width: 30, height: 30, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--white)', cursor: 'pointer', fontSize: 16, flexShrink: 0 }}>×</button>
+        </div>
+        <div style={{ padding: '14px 20px', display: 'grid', gap: 10, overflowY: 'auto' }}>
+          {carregandoPedido && !err ? (
+            <div style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Carregando o pedido...</div>
+          ) : pedido.itens.map((item) => {
+            const pode = podeDevolver(item);
+            const marcado = selecionados.indexOf(item.id) >= 0;
+            return (
+              <label key={item.id} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', border: `1px solid ${marcado ? 'var(--blue-500)' : 'var(--border)'}`, background: marcado ? '#eff6ff' : 'var(--white)', borderRadius: 10, padding: '10px 12px', cursor: pode ? 'pointer' : 'default', opacity: pode ? 1 : 0.55 }}>
+                <input type="checkbox" checked={marcado} disabled={!pode || carregandoPedido} onChange={() => alternar(item.id)} style={{ marginTop: 3 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--blue-500)' }}>{item.idPeca}</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--gray-700)', whiteSpace: 'nowrap' }}>{fmtMoney(item.precoML)}</span>
+                  </div>
+                  <div style={{ fontSize: 12.5, color: 'var(--gray-800)' }}>{item.descricao}</div>
+                  {!pode && <div style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 2 }}>{item.brinde ? 'Brinde: não entra na devolução parcial' : 'Sucata: não entra na devolução parcial'}</div>}
+                </div>
+              </label>
+            );
+          })}
+          <div>
+            <label style={{ ...s.label, marginBottom: 6 }}>NF de devolução / entrada (opcional)</label>
+            <input style={s.input} value={nf} maxLength={40} onChange={(e) => setNf(e.target.value)} placeholder="Número da nota" />
+            <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 4 }}>Se ainda não emitiu, informe depois em Pendências. A peça só é liberada da revisão com a NF.</div>
+          </div>
+          {marcados.length > 0 && (
+            <div style={{ padding: '9px 12px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, fontSize: 12.5, color: '#92400e' }}>
+              {marcados.length} item(ns) selecionado(s) — Preço ML: <strong>{fmtMoney(totalMarcado)}</strong>
+            </div>
+          )}
+          {err && <div style={{ fontSize: 12, color: 'var(--red)' }}>! {err}</div>}
+        </div>
+        <div style={{ padding: '12px 20px 18px', borderTop: '1px solid var(--border)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button onClick={onClose} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-600)', borderColor: 'var(--border)' }}>Cancelar</button>
+          <button onClick={confirmar} disabled={bloqueado} style={{ ...s.btn, background: 'var(--ink)', color: '#fff', opacity: bloqueado ? 0.6 : 1 }}>{saving ? 'Registrando...' : 'Confirmar devolução'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedido: PedidoGroup; onClose: () => void; onSaved: () => void }) {
+  const [taxaModo, setTaxaModo] = useState<'valor' | 'pct'>('valor');
+  const [taxa, setTaxa] = useState('');
+  const [freteAtualizado, setFreteAtualizado] = useState('');
+  const [valorAdicional, setValorAdicional] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const { pedido, carregandoPedido } = usePedidoCompleto(pedidoInicial, setErr);
+  const [isPhone, setIsPhone] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const sync = () => setIsPhone(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const totalPrecoML = pedido.itens.reduce((s, i) => roundMoney(s + i.precoML), 0);
   const freteTotalAtual = pedido.itens.reduce((s, i) => roundMoney(s + i.valorFrete), 0);
@@ -527,6 +629,7 @@ export default function RelatorioVendasPage() {
   const [relatorio, setRelatorio] = useState<RelatorioResponse | null>(null);
   const [ajustarValoresPedido, setAjustarValoresPedido] = useState<PedidoGroup | null>(null);
   const [brindePedido, setBrindePedido] = useState<PedidoGroup | null>(null);
+  const [devolucaoPedido, setDevolucaoPedido] = useState<PedidoGroup | null>(null);
   const [termoPedido, setTermoPedido] = useState<PedidoGroup | null>(null);
   const [statusReceb, setStatusReceb] = useState<Record<string, string>>({});
   const [marcandoReceb, setMarcandoReceb] = useState('');
@@ -738,6 +841,13 @@ export default function RelatorioVendasPage() {
                     Ajustar Valores
                   </button>
                   <button
+                    onClick={() => setDevolucaoPedido(pedidoGroup)}
+                    title="Devolve só alguns itens do pedido (vão para Pendências > Devoluções)"
+                    style={{ ...s.btn, padding: '4px 12px', fontSize: 12, background: '#f5f3ff', color: '#6d28d9', borderColor: '#ddd6fe' }}
+                  >
+                    Devolução Parcial
+                  </button>
+                  <button
                     onClick={() => setBrindePedido(pedidoGroup)}
                     disabled={!pedidoGroup.pedidoId}
                     title="Inclui uma peça do estoque neste pedido como brinde (valores zerados, baixa no Bling)"
@@ -874,6 +984,14 @@ export default function RelatorioVendasPage() {
         <AdicionarBrindeModal
           pedido={brindePedido}
           onClose={() => setBrindePedido(null)}
+          onSaved={() => { buscarRelatorio(); }}
+        />
+      )}
+
+      {devolucaoPedido && (
+        <DevolucaoParcialModal
+          pedido={devolucaoPedido}
+          onClose={() => setDevolucaoPedido(null)}
           onSaved={() => { buscarRelatorio(); }}
         />
       )}

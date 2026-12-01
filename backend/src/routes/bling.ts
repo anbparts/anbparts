@@ -19,6 +19,7 @@ import { sendDetranBaixaEmailIfNeeded } from '../lib/detran-alert';
 import { sendNfeTextoEmailIfNeeded } from '../lib/nfe-texto-email';
 import { downloadImageAsDataUrl } from '../lib/image';
 import { cancelarVendaComDevolucaoEtiqueta } from '../lib/cancelamento-venda';
+import { carregarItensDevolvidos } from '../lib/pedido-item-devolvido';
 import { getMercadoLivreItemPermalink } from '../lib/mercado-livre';
 import { getNuvemshopStatusBySkus, buildNuvemshopCatalogMap, NuvemshopAnuncioStatus } from '../lib/nuvemshop';
 import { buscarEstoqueShopee, consultarEstoqueMagalu, skusComAnuncioMagalu, AnuncioEstoque } from '../lib/auditoria-marketplaces';
@@ -6752,6 +6753,7 @@ export async function montarRelatorioVendas(q: { dataDe?: any; dataAte?: any; pe
         valorLiq: roundMoney(toNumber(peca.valorLiq)),
         // Brinde = peca vendida com tudo zerado dentro do pedido: aparece na lista, mas nao conta como item vendido.
         brinde: roundMoney(toNumber(peca.precoML)) === 0 && !(peca as any).sucata,
+        sucata: Boolean((peca as any).sucata),
       };
 
       if (!pedidosMap.has(pedidoNum)) {
@@ -6933,6 +6935,55 @@ blingRouter.post('/ajustar-valores-pedido', async (req, res, next) => {
   }
 });
 
+// POST /bling/devolucao-parcial { pedidoNum, pecaIds, nfDevolucao? } — devolve so alguns itens do pedido (que segue no Bling).
+// Mesmo fluxo do cancelamento importado com nota: venda estornada, peca em Pendencias > Devolucoes (Em revisao) e estoque do Bling equalizado.
+blingRouter.post('/devolucao-parcial', async (req, res, next) => {
+  try {
+    const pedidoNum = String(req.body?.pedidoNum || '').trim();
+    const ids: number[] = Array.from(new Set<number>((Array.isArray(req.body?.pecaIds) ? req.body.pecaIds : []).map((x: any) => Number(x)).filter((x: number) => Number.isInteger(x) && x > 0)));
+    const nfDevolucao = String(req.body?.nfDevolucao || '').trim().slice(0, 40) || null;
+    if (!pedidoNum || !ids.length) return res.status(400).json({ error: 'Informe o pedido e ao menos um item' });
+
+    const validas = await prisma.peca.findMany({
+      where: {
+        id: { in: ids }, blingPedidoNum: { equals: pedidoNum, mode: 'insensitive' },
+        disponivel: false, emPrejuizo: false, precoML: { gt: 0 }, sucata: false,
+      } as any,
+      select: { id: true },
+    });
+    if (validas.length !== ids.length) {
+      return res.status(400).json({ error: 'Algum item selecionado nao esta mais como venda deste pedido. Atualize o relatorio e tente de novo.' });
+    }
+
+    const defaults = getProdutoDefaults(await getConfig());
+    const result = await cancelarVendaComDevolucaoEtiqueta(ids, {
+      observacoes: `Devolucao parcial do pedido ${pedidoNum} (Relatorio de Vendas).`,
+      enviarParaRevisao: true,
+      devolucaoParcial: { nfDevolucao },
+      resolveFinancials: (peca) => {
+        const financials = calculateFinancials(toNumber(peca.precoML), defaults.fretePadrao, defaults.taxaPadraoPct);
+        return { valorFrete: defaults.fretePadrao, valorTaxas: financials.taxaValor, valorLiq: financials.valorLiq };
+      },
+    });
+
+    let avisoBling: string | null = null;
+    let ajusteBling: string | null = null;
+    try {
+      const rev = await (await import('../lib/pecas-revisao')).processarSaidaBling(ids);
+      ajusteBling = rev.ajustes.map((a) => a.texto).join(' | ') || null;
+      if (rev.erros.length) avisoBling = `Estoque do Bling nao foi atualizado (tente de novo em Pendencias > Devolucoes): ${rev.erros.join(' | ')}`;
+    } catch (e: any) {
+      avisoBling = `Estoque do Bling nao foi atualizado: ${e?.message || e}`;
+    }
+
+    try { await agendarVerificacaoPosCancelamento(ids); } catch (e: any) { console.error('[devolucao-parcial] nao foi possivel agendar a verificacao:', e?.message || e); }
+
+    res.json({ ok: true, ids, devolucoesCriadas: result.devolucoesCriadas, etiquetasPendentes: result.etiquetasPendentes, avisoBling, ajusteBling });
+  } catch (e) {
+    next(e);
+  }
+});
+
 type SeparacaoPedidoRaw = {
   pedidoId: number;
   pedidoNum: string;
@@ -7051,6 +7102,7 @@ async function buildRelatorioSeparacaoFromPedidoIds(
   ));
   const pedidosRaw: SeparacaoPedidoRaw[] = [];
   const codigosSeparacao = new Set<string>();
+  const consumirDevolvidos = await carregarItensDevolvidos();
 
   for (const pedidoId of pedidoIdsUnicos) {
     const detalhe = await obterDetalhePedidoCache(pedidoId) as any;
@@ -7089,7 +7141,13 @@ async function buildRelatorioSeparacaoFromPedidoIds(
           quantidade: Math.max(1, Math.round(toNumber(item?.quantidade, 1))),
         };
       })
-      .filter((item: any) => item.baseSku || item.skuBling || item.idBling);
+      .filter((item: any) => item.baseSku || item.skuBling || item.idBling)
+      // desconta o que ja foi devolvido (devolucao parcial): essas unidades nao precisam ser separadas
+      .map((item: any) => ({
+        ...item,
+        quantidade: item.quantidade - consumirDevolvidos(pedidoId, pedidoNum, (idPeca) => [item.skuBling, item.idBling].filter(Boolean).some((codigo) => matchesSku(idPeca, codigo)), item.quantidade),
+      }))
+      .filter((item: any) => item.quantidade > 0);
 
     // Brindes adicionados ao pedido pelo relatorio de vendas (nao existem no pedido do Bling): entram na separacao.
     const brindes: any[] = await prisma.peca.findMany({
@@ -7726,6 +7784,8 @@ export async function montarItensSyncVendas(dataInicio: string, dataFim: string,
         moto: { select: { marca: true, modelo: true } },
       },
     });
+    // lido depois das pecas: se uma devolucao parcial entrar no meio, o erro e para o lado seguro (nao vende de novo)
+    const consumirDevolvidos = await carregarItensDevolvidos();
     const reservedVendaPecaIds = new Set<number>();
     const reservedCancelPecaIds = new Set<number>();
     // Pedidos "SUCATA" ja confirmados anteriormente (existe peca de sucata vinculada a esse
@@ -7901,8 +7961,15 @@ export async function montarItensSyncVendas(dataInicio: string, dataFim: string,
           continue;
         }
 
+        // unidades desta linha que ja sairam do pedido por devolucao parcial (Relatorio de Vendas)
+        const quantidadeDevolvida = consumirDevolvidos(
+          pedidoId, pedidoNum,
+          (idPeca) => [skuBling, idBling].filter(Boolean).some((codigo) => matchesSku(idPeca, codigo)),
+          Math.max(0, quantidade - linkedVendidas.length),
+        );
+
         if (isCancelado) {
-          for (let unitIndex = 0; unitIndex < quantidade; unitIndex += 1) {
+          for (let unitIndex = 0; unitIndex < quantidade - quantidadeDevolvida; unitIndex += 1) {
             const pecaCancelada = linkedVendidas[unitIndex];
             const pecaDisplay = pecaCancelada || pecaReferencia;
             const precoBaseCancelamento = toNumber(pecaDisplay?.precoML, precoVenda);
@@ -7951,7 +8018,7 @@ export async function montarItensSyncVendas(dataInicio: string, dataFim: string,
           continue;
         }
 
-        const quantidadeJaBaixada = linkedVendidas.length;
+        const quantidadeJaBaixada = linkedVendidas.length + quantidadeDevolvida;
         const pecasParaVenda = findAvailablePecasForVenda(
           todasPecas,
           skuBling,

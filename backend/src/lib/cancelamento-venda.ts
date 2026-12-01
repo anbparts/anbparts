@@ -1,6 +1,7 @@
 import { prisma } from './prisma';
 import { garantirTabelaRevisao, registrarRevisao } from './pecas-revisao';
 import { registrarDevolucoes, registroDePeca, completarDoBling, type NovoRegistroDevolucao } from './devolucao-historico';
+import { garantirTabelaItemDevolvido, registrarItemDevolvido } from './pedido-item-devolvido';
 
 type FinancialUpdate = {
   precoML?: number;
@@ -16,6 +17,8 @@ type CancelamentoOptions = {
   // Cancelamento normal (pedido sem NF de saida): a peca nunca saiu; volta ao estoque, sem devolucao. A etiqueta DETRAN so e reposta se ja tinha sido baixada.
   cancelamentoSimples?: boolean;
   resolveFinancials?: (peca: any) => FinancialUpdate;
+  // Devolucao parcial pelo Relatorio de Vendas: o pedido segue no Bling, entao a unidade devolvida fica registrada para nao ser vendida de novo
+  devolucaoParcial?: { nfDevolucao: string | null };
 };
 
 function splitEtiquetas(value: string | null | undefined): string[] {
@@ -76,6 +79,7 @@ export async function cancelarVendaComDevolucaoEtiqueta(ids: number[], options: 
   }
 
   if (options.enviarParaRevisao) await garantirTabelaRevisao();
+  if (options.devolucaoParcial) await garantirTabelaItemDevolvido();
 
   const paraHistorico: NovoRegistroDevolucao[] = [];
 
@@ -135,7 +139,12 @@ export async function cancelarVendaComDevolucaoEtiqueta(ids: number[], options: 
       const financials = options.resolveFinancials ? options.resolveFinancials(peca) : {};
       const irParaRevisao = !!options.enviarParaRevisao && vendaCancelavel;
       // historico unico de cancelamentos/devolucoes (gravado depois da transacao, com os dados da venda de antes de zerar)
-      if (vendaCancelavel) paraHistorico.push(registroDePeca(peca, irParaRevisao ? 'cancelamento_importado' : 'cancelamento_estoque', options.observacoes));
+      if (vendaCancelavel) {
+        const origem = options.devolucaoParcial ? 'devolucao_parcial' : irParaRevisao ? 'cancelamento_importado' : 'cancelamento_estoque';
+        paraHistorico.push({ ...registroDePeca(peca, origem, options.observacoes), nfDevolucao: options.devolucaoParcial?.nfDevolucao || null });
+      }
+      // grava na mesma transacao que tira a venda, antes dos dados do pedido serem zerados
+      if (options.devolucaoParcial && vendaCancelavel) await registrarItemDevolvido(tx, peca, options.devolucaoParcial.nfDevolucao);
       if (irParaRevisao) {
         // guarda o que foi vendido/estornado antes de zerar os dados da venda
         await registrarRevisao(tx, {

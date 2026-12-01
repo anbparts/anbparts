@@ -95,7 +95,7 @@ type Resposta = {
 const COLS = [13, 23, 11, 13, 9, 12, 9, 10];
 
 const ORIGENS: Record<string, string> = {
-  cancelamento_importado: 'Cancelamento importado', cancelamento_estoque: 'Cancelamento no estoque', devolucao_manual: 'Devolução registrada', historico_antigo: 'Histórico anterior',
+  cancelamento_importado: 'Cancelamento importado', cancelamento_estoque: 'Cancelamento no estoque', devolucao_manual: 'Devolução registrada', devolucao_parcial: 'Devolução parcial', historico_antigo: 'Histórico anterior',
 };
 const brl = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 const dataBr = (v?: string | null) => { if (!v) return '—'; const [y, m, d] = String(v).slice(0, 10).split('-'); return y && m && d ? `${d}/${m}/${y}` : v; };
