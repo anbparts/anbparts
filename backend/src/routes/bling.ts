@@ -6846,21 +6846,22 @@ blingRouter.get('/relatorio-vendas', async (req, res, next) => {
   }
 });
 
-// POST /bling/ajustar-valores-pedido — ajusta taxa da venda (R$ ou %) e/ou frete do pedido, rateando entre as pecas pelo Preco ML
+// POST /bling/ajustar-valores-pedido — ajusta valor da venda, taxa (R$ ou %) e/ou frete do pedido, rateando entre as pecas pelo Preco ML
 blingRouter.post('/ajustar-valores-pedido', async (req, res, next) => {
   try {
-    const { pedidoNum, freteAtualizado, valorAdicional, taxaValor, taxaPct } = req.body;
+    const { pedidoNum, valorVenda, freteAtualizado, valorAdicional, taxaValor, taxaPct } = req.body;
     if (!pedidoNum) return res.status(400).json({ error: 'pedidoNum obrigatorio' });
 
     const informado = (v: any) => v !== undefined && v !== null && v !== '';
-    for (const v of [freteAtualizado, valorAdicional, taxaValor, taxaPct]) {
+    for (const v of [valorVenda, freteAtualizado, valorAdicional, taxaValor, taxaPct]) {
       if (informado(v) && !(Number.isFinite(Number(v)) && Number(v) >= 0)) {
         return res.status(400).json({ error: 'Valor invalido: use numeros maiores ou iguais a zero' });
       }
     }
     const ajustaFrete = informado(freteAtualizado) || informado(valorAdicional);
     const ajustaTaxa = informado(taxaValor) || informado(taxaPct);
-    if (!ajustaFrete && !ajustaTaxa) return res.status(400).json({ error: 'Informe a taxa da venda ou o frete' });
+    const ajustaVenda = informado(valorVenda);
+    if (!ajustaVenda && !ajustaFrete && !ajustaTaxa) return res.status(400).json({ error: 'Informe o valor da venda, a taxa ou o frete' });
 
     // Busca todas as peças do pedido
     const pecas = await prisma.peca.findMany({
@@ -6880,16 +6881,19 @@ blingRouter.post('/ajustar-valores-pedido', async (req, res, next) => {
     const freteTotalAtual = roundMoney(pecas.reduce((s, p) => s + roundMoney(toNumber(p.valorFrete)), 0));
     const taxaTotalAtual = roundMoney(pecas.reduce((s, p) => s + roundMoney(toNumber(p.valorTaxas)), 0));
 
+    const novoTotalVenda = ajustaVenda ? roundMoney(Number(valorVenda)) : totalPrecoML;
+    if (ajustaVenda && novoTotalVenda <= 0) return res.status(400).json({ error: 'O valor da venda deve ser maior que zero' });
+
     const novoFreteTotal = !ajustaFrete ? freteTotalAtual
       : informado(freteAtualizado) ? roundMoney(Number(freteAtualizado))
       : roundMoney(freteTotalAtual + Number(valorAdicional));
 
     const novaTaxaTotal = !ajustaTaxa ? taxaTotalAtual
       : informado(taxaValor) ? roundMoney(Number(taxaValor))
-      : roundMoney(totalPrecoML * Number(taxaPct) / 100);
+      : roundMoney(novoTotalVenda * Number(taxaPct) / 100);
 
-    if (ajustaTaxa && novaTaxaTotal > totalPrecoML) {
-      return res.status(400).json({ error: 'A taxa nao pode ser maior que o Preco ML do pedido' });
+    if (novaTaxaTotal > novoTotalVenda) {
+      return res.status(400).json({ error: 'A taxa nao pode ser maior que o valor da venda' });
     }
 
     // Rateio proporcional ao Preco ML (mesmo algoritmo da importação); a ultima peça absorve o arredondamento
@@ -6907,22 +6911,28 @@ blingRouter.post('/ajustar-valores-pedido', async (req, res, next) => {
     const fretes = ajustaFrete ? ratear(novoFreteTotal) : pecas.map((p) => roundMoney(toNumber(p.valorFrete)));
     const taxas = ajustaTaxa ? ratear(novaTaxaTotal) : pecas.map((p) => roundMoney(toNumber(p.valorTaxas)));
 
+    const precos = ajustaVenda ? ratear(novoTotalVenda) : pecas.map((p) => roundMoney(toNumber(p.precoML)));
+    if (precos.some((v) => v <= 0)) return res.status(400).json({ error: 'Valor da venda muito baixo para ratear entre os itens' });
+
     const updates = pecas.map((peca, i) => ({
       id: peca.id,
+      precoML: precos[i],
       valorFrete: fretes[i],
       valorTaxas: taxas[i],
-      valorLiq: roundMoney(roundMoney(toNumber(peca.precoML)) - fretes[i] - taxas[i]),
+      valorLiq: roundMoney(precos[i] - fretes[i] - taxas[i]),
     }));
 
     // Aplica atualizações
     await prisma.$transaction(updates.map((upd) => prisma.peca.update({
       where: { id: upd.id },
-      data: { valorFrete: upd.valorFrete, valorTaxas: upd.valorTaxas, valorLiq: upd.valorLiq },
+      data: { precoML: upd.precoML, valorFrete: upd.valorFrete, valorTaxas: upd.valorTaxas, valorLiq: upd.valorLiq },
     })));
 
     res.json({
       ok: true,
       pedidoNum,
+      vendaTotalAnterior: totalPrecoML,
+      vendaTotalNova: novoTotalVenda,
       freteTotalAnterior: freteTotalAtual,
       freteTotalNovo: novoFreteTotal,
       taxaTotalAnterior: taxaTotalAtual,

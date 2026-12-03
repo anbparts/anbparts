@@ -194,6 +194,7 @@ function DevolucaoParcialModal({ pedido: pedidoInicial, onClose, onSaved }: { pe
 function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedido: PedidoGroup; onClose: () => void; onSaved: () => void }) {
   const [taxaModo, setTaxaModo] = useState<'valor' | 'pct'>('valor');
   const [taxa, setTaxa] = useState('');
+  const [valorVenda, setValorVenda] = useState('');
   const [freteAtualizado, setFreteAtualizado] = useState('');
   const [valorAdicional, setValorAdicional] = useState('');
   const [saving, setSaving] = useState(false);
@@ -221,14 +222,17 @@ function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedi
     previewNovoFrete = roundMoney(freteTotalAtual + Math.max(0, Number(valorAdicional) || 0));
   }
 
+  const previewNovaVenda: number | null = valorVenda !== '' ? Math.max(0, roundMoney(Number(valorVenda) || 0)) : null;
+  const vendaBase = previewNovaVenda ?? totalPrecoML;
+
   let previewNovaTaxa: number | null = null;
   if (taxa !== '') {
     const n = Math.max(0, Number(taxa) || 0);
-    previewNovaTaxa = taxaModo === 'valor' ? roundMoney(n) : roundMoney(totalPrecoML * n / 100);
+    previewNovaTaxa = taxaModo === 'valor' ? roundMoney(n) : roundMoney(vendaBase * n / 100);
   }
 
-  const temAjuste = previewNovoFrete !== null || previewNovaTaxa !== null;
-  const previewLiquido = roundMoney(totalPrecoML - (previewNovaTaxa ?? taxaTotalAtual) - (previewNovoFrete ?? freteTotalAtual));
+  const temAjuste = previewNovaVenda !== null || previewNovoFrete !== null || previewNovaTaxa !== null;
+  const previewLiquido = roundMoney(vendaBase - (previewNovaTaxa ?? taxaTotalAtual) - (previewNovoFrete ?? freteTotalAtual));
   const pctDoPreco = (v: number) => fmtShareOfPriceML(v, totalPrecoML);
 
   function trocarModoTaxa(modo: 'valor' | 'pct') {
@@ -239,17 +243,22 @@ function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedi
 
   async function salvar() {
     if (!temAjuste) {
-      setErr('Informe a taxa da venda ou o frete.');
+      setErr('Informe o valor da venda, a taxa ou o frete.');
       return;
     }
-    if (previewNovaTaxa !== null && previewNovaTaxa > totalPrecoML) {
-      setErr('A taxa não pode ser maior que o Preço ML do pedido.');
+    if (previewNovaVenda !== null && previewNovaVenda <= 0) {
+      setErr('O valor da venda deve ser maior que zero.');
+      return;
+    }
+    if ((previewNovaTaxa ?? taxaTotalAtual) > vendaBase) {
+      setErr('A taxa não pode ser maior que o valor da venda.');
       return;
     }
     setSaving(true);
     setErr('');
     try {
       const body: any = { pedidoNum: pedido.pedidoNum };
+      if (valorVenda !== '') body.valorVenda = Number(valorVenda);
       if (taxa !== '') body[taxaModo === 'valor' ? 'taxaValor' : 'taxaPct'] = Number(taxa);
       if (freteAtualizado !== '') body.freteAtualizado = Number(freteAtualizado);
       else if (valorAdicional !== '') body.valorAdicional = Number(valorAdicional);
@@ -345,7 +354,21 @@ function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedi
 
           {/* Campos de ajuste */}
           <div style={{ padding: isPhone ? '14px' : '16px 22px' }}>
-            <div style={secao}>Taxa da venda</div>
+            <div style={secao}>Valor da venda</div>
+            <input
+              style={{ ...s.input, maxWidth: isPhone ? undefined : 220 }}
+              type="number" step="0.01" min="0"
+              placeholder={`Atual: ${totalPrecoML.toFixed(2)}`}
+              value={valorVenda}
+              onChange={(e) => setValorVenda(e.target.value)}
+            />
+            <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 4 }}>
+              {previewNovaVenda === null
+                ? 'Valor total do pedido, já com o desconto (substitui o Preço ML atual).'
+                : `De ${fmtMoney(totalPrecoML)} para ${fmtMoney(previewNovaVenda)} (diferença ${fmtMoney(roundMoney(previewNovaVenda - totalPrecoML))})`}
+            </div>
+
+            <div style={{ ...secao, marginTop: 18 }}>Taxa da venda</div>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
               <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 7, overflow: 'hidden', flexShrink: 0 }}>
                 {toggle('valor', 'R$')}
@@ -361,10 +384,10 @@ function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedi
             </div>
             <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 4 }}>
               {previewNovaTaxa === null
-                ? 'Taxa total do pedido (substitui a atual). O % é calculado sobre o Preço ML.'
+                ? 'Taxa total do pedido (substitui a atual). O % é calculado sobre o valor da venda.'
                 : taxaModo === 'valor'
-                  ? `Equivale a ${pctDoPreco(previewNovaTaxa)} do Preço ML (${fmtMoney(totalPrecoML)})`
-                  : `Equivale a ${fmtMoney(previewNovaTaxa)} sobre o Preço ML (${fmtMoney(totalPrecoML)})`}
+                  ? `Equivale a ${fmtShareOfPriceML(previewNovaTaxa, vendaBase)} do valor da venda (${fmtMoney(vendaBase)})`
+                  : `Equivale a ${fmtMoney(previewNovaTaxa)} sobre o valor da venda (${fmtMoney(vendaBase)})`}
             </div>
 
             <div style={{ ...secao, marginTop: 18 }}>Frete</div>
@@ -395,8 +418,11 @@ function AjustarValoresModal({ pedido: pedidoInicial, onClose, onSaved }: { pedi
 
             {temAjuste && (
               <div style={{ marginTop: 14, padding: '10px 14px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, fontSize: 13, color: '#2563eb', display: 'grid', gap: 3 }}>
+                {previewNovaVenda !== null && (
+                  <div>Novo valor da venda: <strong>{fmtMoney(previewNovaVenda)}</strong> (era {fmtMoney(totalPrecoML)})</div>
+                )}
                 {previewNovaTaxa !== null && (
-                  <div>Nova taxa total: <strong>{fmtMoney(previewNovaTaxa)}</strong> — {pctDoPreco(previewNovaTaxa)} (era {fmtMoney(taxaTotalAtual)})</div>
+                  <div>Nova taxa total: <strong>{fmtMoney(previewNovaTaxa)}</strong> — {fmtShareOfPriceML(previewNovaTaxa, vendaBase)} (era {fmtMoney(taxaTotalAtual)})</div>
                 )}
                 {previewNovoFrete !== null && (
                   <div>Novo frete total: <strong>{fmtMoney(previewNovoFrete)}</strong> (era {fmtMoney(freteTotalAtual)})</div>
