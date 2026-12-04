@@ -524,6 +524,36 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
   const [revisarDe, setRevisarDe] = useState<ItemAnuncio | null>(null);
   const [obs, setObs] = useState('');
   const [salvando, setSalvando] = useState(false);
+  // Situacao do anuncio do Mercado Livre lida no Bling (mesma consulta da aba Anuncio), por SKU
+  type SitML = { consultando?: boolean; erro?: string; ok?: boolean; texto?: string; vinculado?: boolean };
+  const [sitML, setSitML] = useState<Record<string, SitML>>({});
+  const [rodadaML, setRodadaML] = useState(0);
+
+  useEffect(() => {
+    if (sub !== 'pendente' || !itens.length) return;
+    let cancelado = false;
+    const skus: string[] = Array.from(new Set<string>(itens.map((it) => it.idPeca)));
+    setSitML(skus.reduce((acc, sku) => { acc[sku] = { consultando: true }; return acc; }, {} as Record<string, SitML>));
+    (async () => {
+      // um SKU por vez: o Bling limita as chamadas e a tela vai pintando conforme responde
+      for (const sku of skus) {
+        if (cancelado) return;
+        let r: SitML;
+        try {
+          const resp = await fetch(`${API}/anuncio-vinculos/consultar`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skus: [sku] }) });
+          const d = await resp.json().catch(() => ({}));
+          const linha = d?.skus?.[0];
+          if (!resp.ok || !linha?.encontrado || linha.erroBling) throw new Error(d?.error || linha?.erroBling || 'Falha na consulta');
+          const ml = linha.mercados?.['mercado-livre'];
+          r = { ok: ml?.situacao?.ok, texto: ml?.situacao?.texto, vinculado: !!(ml?.blingCodigo || ml?.blingAnuncioId) };
+        } catch (e: any) {
+          r = { erro: e?.message || 'Falha na consulta' };
+        }
+        if (!cancelado) setSitML((prev) => ({ ...prev, [sku]: r }));
+      }
+    })();
+    return () => { cancelado = true; };
+  }, [itens, sub, rodadaML]);
 
   async function carregar(status = sub) {
     setCarregando(true); setErro('');
@@ -557,6 +587,24 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
       ? <span title={`ID ${id}`} style={{ fontSize: 11.5, fontWeight: 700, padding: '3px 10px', borderRadius: 99, background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' }}>{rot}: anúncio ok</span>
       : <span style={{ fontSize: 11.5, fontWeight: 600, padding: '3px 10px', borderRadius: 99, background: 'var(--white)', color: 'var(--gray-400)', border: '1px dashed var(--border)' }}>{rot}: sem anúncio</span>;
 
+  // verde = publicado no Bling; vermelho = pausado/com problema/sem vinculo; azul = sem confirmacao
+  const linkML = (it: ItemAnuncio) => {
+    const st = sub === 'pendente' ? sitML[it.idPeca] : undefined;
+    if (!st) return link('Mercado Livre', it.links.ml, it.ids?.ml);
+    const verde = { background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' };
+    const azul = { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' };
+    const vermelho = { background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' };
+    const [texto, cor] = st.consultando ? ['consultando...', azul]
+      : st.erro ? ['não consegui consultar', azul]
+      : st.texto ? (st.ok ? ['anúncio ok', verde] : [st.texto.toLowerCase(), vermelho])
+      : st.vinculado ? ['vinculado, sem situação', azul]
+      : ['sem anúncio no Bling', vermelho];
+    const estilo: any = { ...(cor as object), fontSize: 11.5, fontWeight: 700, padding: '3px 10px', borderRadius: 99, textDecoration: 'none' };
+    return it.links.ml
+      ? <a href={it.links.ml} target="_blank" rel="noopener noreferrer" title={st.erro || undefined} style={estilo}>Mercado Livre: {texto as string} ↗</a>
+      : <span title={st.erro || undefined} style={estilo}>Mercado Livre: {texto as string}</span>;
+  };
+
   return (
     <>
       <div style={{ padding: isPhone ? '12px 14px 0' : '16px 28px 0', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -564,6 +612,7 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
           <button key={id} type="button" onClick={() => setSub(id)} style={{ border: '1px solid ' + (sub === id ? 'var(--gray-800)' : 'var(--border)'), background: sub === id ? 'var(--gray-800)' : 'var(--white)', color: sub === id ? '#fff' : 'var(--gray-600)', borderRadius: 999, padding: '6px 14px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>{rotulo}</button>
         ))}
         <span style={{ fontSize: 12, color: 'var(--gray-400)', alignSelf: 'center' }}>Peças liberadas da revisão de devolução: confira o anúncio antes de finalizar o fluxo</span>
+        {sub === 'pendente' && itens.length ? <button type="button" onClick={() => setRodadaML((n) => n + 1)} disabled={Object.keys(sitML).some((k) => sitML[k].consultando)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)' }}>Consultar Mercado Livre de novo</button> : null}
       </div>
       <div style={{ padding: isPhone ? 14 : 28, maxWidth: 1250 }}>
         <div style={{ ...s.card, padding: '12px 16px', display: 'inline-block', minWidth: 190, marginBottom: 14 }}>
@@ -591,7 +640,7 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
                 <div style={{ fontSize: 13.5, color: 'var(--gray-800)', marginTop: 6 }}>{it.descricao}</div>
                 <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 3 }}>{it.moto || '-'}{it.localizacao ? ` · ${it.localizacao}` : ''}{it.etiquetaAtual ? ` · etiqueta ${it.etiquetaAtual}` : ''}</div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-                  {link('Mercado Livre', it.links.ml, it.ids?.ml)}
+                  {linkML(it)}
                   {link('Shopee', it.links.shopee, it.ids?.shopee)}
                   {link('Magalu', it.links.magalu, it.ids?.magalu)}
                   <span style={{ fontSize: 11.5, fontWeight: 700, padding: '3px 10px', borderRadius: 99, background: it.links.nuvemshop ? '#f0fdf4' : 'var(--white)', color: it.links.nuvemshop ? '#15803d' : 'var(--gray-400)', border: it.links.nuvemshop ? '1px solid #bbf7d0' : '1px dashed var(--border)' }}>{it.links.nuvemshop ? 'Nuvemshop: anúncio ok' : 'Nuvemshop: sem anúncio'}</span>
