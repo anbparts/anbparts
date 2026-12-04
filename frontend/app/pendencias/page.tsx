@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { API_BASE } from '@/lib/api-base';
 import { formatEtiquetaMotoLabel, printSkuLabels } from '@/lib/estoque-label-print';
 import { useIsPhone } from '@/lib/use-is-phone';
@@ -529,15 +529,22 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
   const [sitML, setSitML] = useState<Record<string, SitML>>({});
   const [rodadaML, setRodadaML] = useState(0);
 
+  // resultados ja obtidos e consultas em andamento: revisar um item nao refaz a consulta dos outros
+  const feitosML = useRef<Record<string, SitML>>({});
+  const emAndamentoML = useRef<Set<string>>(new Set<string>());
+
   useEffect(() => {
-    if (sub !== 'pendente' || !itens.length) return;
+    if (sub !== 'pendente') return;
     let cancelado = false;
-    const skus: string[] = Array.from(new Set<string>(itens.map((it) => it.idPeca)));
-    setSitML(skus.reduce((acc, sku) => { acc[sku] = { consultando: true }; return acc; }, {} as Record<string, SitML>));
+    const faltam: string[] = Array.from(new Set<string>(itens.map((it) => it.idPeca))).filter((sku) => !feitosML.current[sku] && !emAndamentoML.current.has(sku));
+    if (!faltam.length) return;
+    setSitML((prev) => faltam.reduce((acc, sku) => { acc[sku] = { consultando: true }; return acc; }, { ...prev } as Record<string, SitML>));
     (async () => {
       // um SKU por vez: o Bling limita as chamadas e a tela vai pintando conforme responde
-      for (const sku of skus) {
+      for (const sku of faltam) {
         if (cancelado) return;
+        if (feitosML.current[sku] || emAndamentoML.current.has(sku)) continue;
+        emAndamentoML.current.add(sku);
         let r: SitML;
         try {
           const resp = await fetch(`${API}/anuncio-vinculos/consultar`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skus: [sku] }) });
@@ -549,11 +556,18 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
         } catch (e: any) {
           r = { erro: e?.message || 'Falha na consulta' };
         }
-        if (!cancelado) setSitML((prev) => ({ ...prev, [sku]: r }));
+        emAndamentoML.current.delete(sku);
+        feitosML.current[sku] = r;
+        setSitML((prev) => ({ ...prev, [sku]: r }));
       }
     })();
     return () => { cancelado = true; };
   }, [itens, sub, rodadaML]);
+
+  function consultarMLDeNovo() {
+    feitosML.current = {};
+    setRodadaML((n) => n + 1);
+  }
 
   async function carregar(status = sub) {
     setCarregando(true); setErro('');
@@ -574,8 +588,11 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
       const resp = await fetch(`${API}/pendencias/anuncio/revisar`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pecaId: revisarDe.pecaId, observacao: obs }) });
       const d = await resp.json().catch(() => ({}));
       if (!resp.ok || d.ok === false) throw new Error(d.error || `Erro ${resp.status}`);
+      // o item sai da lista na hora, sem recarregar tudo
+      const revisado = revisarDe.pecaId;
+      setItens((prev) => prev.filter((x) => x.pecaId !== revisado));
       setRevisarDe(null); setObs('');
-      await carregar(sub); onMudou();
+      onMudou();
     } catch (e: any) { setErro(e?.message || 'Erro'); }
     setSalvando(false);
   }
@@ -612,7 +629,7 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
           <button key={id} type="button" onClick={() => setSub(id)} style={{ border: '1px solid ' + (sub === id ? 'var(--gray-800)' : 'var(--border)'), background: sub === id ? 'var(--gray-800)' : 'var(--white)', color: sub === id ? '#fff' : 'var(--gray-600)', borderRadius: 999, padding: '6px 14px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>{rotulo}</button>
         ))}
         <span style={{ fontSize: 12, color: 'var(--gray-400)', alignSelf: 'center' }}>Peças liberadas da revisão de devolução: confira o anúncio antes de finalizar o fluxo</span>
-        {sub === 'pendente' && itens.length ? <button type="button" onClick={() => setRodadaML((n) => n + 1)} disabled={Object.keys(sitML).some((k) => sitML[k].consultando)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)' }}>Consultar Mercado Livre de novo</button> : null}
+        {sub === 'pendente' && itens.length ? <button type="button" onClick={consultarMLDeNovo} disabled={Object.keys(sitML).some((k) => sitML[k].consultando)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)' }}>Consultar Mercado Livre de novo</button> : null}
       </div>
       <div style={{ padding: isPhone ? 14 : 28, maxWidth: 1250 }}>
         <div style={{ ...s.card, padding: '12px 16px', display: 'inline-block', minWidth: 190, marginBottom: 14 }}>
