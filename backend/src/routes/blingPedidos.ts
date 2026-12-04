@@ -4,6 +4,7 @@ import {
   detalheCliente, detalhePedido, enriquecerCliente, iniciarCargaHistorica, listarClientes, listarPedidos,
   iniciarPeriodo, iniciarPorNumeros, interpretarNumeros, statusSincronizacao,
 } from '../lib/bling-pedidos';
+import { blingReq } from './bling';
 
 export const blingPedidosRouter = Router();
 
@@ -28,6 +29,22 @@ blingPedidosRouter.get('/pedidos/:id', async (req, res, next) => {
     if (!r) return res.status(404).json({ ok: false, error: 'Pedido nao encontrado.' });
     res.json({ ok: true, pedido: r });
   } catch (e) { next(e); }
+});
+
+// GET /bling-pedidos/pedidos/:id/danfe — link do PDF da DANFE da NF do pedido (consulta o Bling na hora, pois a NF pode ter sido emitida depois da importacao).
+blingPedidosRouter.get('/pedidos/:id/danfe', async (req, res) => {
+  try {
+    const id = String(req.params.id).replace(/\D/g, '');
+    const pedido: any = await blingReq(`/pedidos/vendas/${id}`);
+    const nfId = Number(pedido?.data?.notaFiscal?.id || 0);
+    if (!(nfId > 0)) return res.status(404).json({ ok: false, error: 'Este pedido nao tem nota fiscal vinculada no Bling.' });
+    const nf: any = (await blingReq(`/nfe/${nfId}`) as any)?.data;
+    const bloqueio = ({ 1: 'pendente (ainda nao autorizada)', 2: 'cancelada', 4: 'rejeitada', 9: 'denegada' } as Record<number, string>)[Number(nf?.situacao)];
+    if (bloqueio) return res.status(409).json({ ok: false, error: `A nota fiscal ${nf?.numero || ''} esta ${bloqueio}.` });
+    const url = String(nf?.linkPDF || nf?.linkDanfe || '').trim();
+    if (!/^https:\/\//i.test(url)) return res.status(404).json({ ok: false, error: 'O Bling nao devolveu o link da DANFE desta nota.' });
+    res.json({ ok: true, url, numero: nf?.numero || null });
+  } catch (e: any) { res.status(400).json({ ok: false, error: e?.message || 'Erro ao buscar a DANFE no Bling' }); }
 });
 
 // GET /bling-pedidos/clientes?busca&filtro=todos|recorrentes|unica|inativos&ordem&pagina&limite

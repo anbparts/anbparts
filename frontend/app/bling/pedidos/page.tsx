@@ -50,6 +50,7 @@ export default function BlingPedidosPage() {
   const [periodo, setPeriodo] = useState({ de: '', ate: '' });
   const [numerosTxt, setNumerosTxt] = useState('');
   const [sincronizando, setSincronizando] = useState(false);
+  const [danfeId, setDanfeId] = useState<string | null>(null);
   const pollRef = useRef<any>(null);
 
   async function chamar(path: string, init?: RequestInit) {
@@ -99,6 +100,22 @@ export default function BlingPedidosPage() {
         setDetalhes((prev) => ({ ...prev, [id]: d.pedido }));
       } catch (e: any) { alert(e?.message || 'Erro ao carregar o pedido'); }
     }
+  }
+
+  async function imprimirDanfe(id: string) {
+    // a aba e aberta ja no clique para o navegador nao bloquear como pop-up
+    const aba = window.open('', '_blank');
+    if (aba) { aba.opener = null; aba.document.write('Buscando a DANFE no Bling...'); }
+    setDanfeId(id);
+    try {
+      const d = await chamar(`/bling-pedidos/pedidos/${id}/danfe`);
+      if (aba) aba.location.href = d.url;
+      else window.location.href = d.url;
+    } catch (e: any) {
+      aba?.close();
+      alert(e?.message || 'Erro ao buscar a DANFE');
+    }
+    setDanfeId(null);
   }
 
   async function importarDasPecas() {
@@ -254,6 +271,17 @@ export default function BlingPedidosPage() {
                           {p.entregaCidade ? ` · ${p.entregaCidade}${p.entregaUf ? `/${p.entregaUf}` : ''}` : ''}
                         </div>
                       </div>
+                      {!p.cancelado && (
+                        <button
+                          type="button"
+                          style={{ ...s.btn, padding: '6px 12px', fontSize: 12, marginLeft: 'auto', opacity: danfeId ? 0.6 : 1 }}
+                          disabled={!!danfeId}
+                          onClick={(e) => { e.stopPropagation(); imprimirDanfe(p.id); }}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          {danfeId === p.id ? 'Buscando...' : 'Imprimir DANFE'}
+                        </button>
+                      )}
                       <div style={{ textAlign: 'right', flexShrink: 0 }}>
                         <div style={{ fontSize: 10.5, letterSpacing: '.08em', textTransform: 'uppercase', color: 'var(--ink-muted)' }}>Total do pedido</div>
                         <div style={{ fontSize: 20, fontWeight: 700, color: p.cancelado ? '#b91c1c' : '#15803d', textDecoration: p.cancelado ? 'line-through' : undefined }}>{brl(p.total)}</div>

@@ -326,6 +326,7 @@ const MOTO_ANEXO_FIELDS = [
   { key: 'certBaixa', label: 'Certificado de Baixa' },
   { key: 'recibo', label: 'Recibo' },
   { key: 'editalLeilao', label: 'Edital do Leilao' },
+  { key: 'laudoVeicular', label: 'Laudo Veicular' },
   { key: 'laudoDescaracterizacao', label: 'Laudo de Descaracterizacao' },
   { key: 'fotoDianteira', label: 'Foto Dianteira' },
   { key: 'fotoTraseira', label: 'Foto Traseira' },
