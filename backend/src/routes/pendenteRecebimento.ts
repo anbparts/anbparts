@@ -137,6 +137,11 @@ pendenteRecebimentoRouter.get('/', async (req, res, next) => {
 
 // ───────────── Anuncio: pecas liberadas da revisao de devolucao que precisam ter o anuncio conferido ─────────────
 
+// Situacao do Mercado Livre vista na hora da revisao (guardada como JSON)
+function lerSituacaoML(v: any) {
+  try { return v ? JSON.parse(String(v)) : null; } catch { return null; }
+}
+
 // GET /pendencias/anuncio?status=pendente|revisado
 pendenteRecebimentoRouter.get('/anuncio', async (req, res, next) => {
   try {
@@ -144,7 +149,7 @@ pendenteRecebimentoRouter.get('/anuncio', async (req, res, next) => {
     await garantirTabelasDevolucao();
     const status = String(req.query.status || 'pendente') === 'revisado' ? 'revisado' : 'pendente';
     const rows = await prisma.$queryRawUnsafe<any[]>(
-      `SELECT r."pecaId", r."revisadaEm", r."revisadaPor", r."anuncioEm", r."anuncioRevisadoEm", r."anuncioRevisadoPor", r."anuncioObs",
+      `SELECT r."pecaId", r."revisadaEm", r."revisadaPor", r."anuncioEm", r."anuncioRevisadoEm", r."anuncioRevisadoPor", r."anuncioObs", r."anuncioMlSituacao",
               p."idPeca", p."descricao", p."localizacao", p."detranEtiqueta", p."precoML", p."disponivel",
               p."mercadoLivreLink", p."shopeeLink", p."magaluLink", p."nuvemshopProdutoId",
               p."mercadoLivreItemId", p."shopeeItemId", p."magaluItemId",
@@ -165,7 +170,7 @@ pendenteRecebimentoRouter.get('/anuncio', async (req, res, next) => {
         // ID gravado no sistema (mesmo sem link): indica que o anuncio existe
         ids: { ml: r.mercadoLivreItemId || null, shopee: r.shopeeItemId || null, magalu: r.magaluItemId || null },
         devolucao: { motivo: r.motivoNome || null, nfEntrada: r.nfEntrada || null, canal: r.canal || null, revisadaEm: r.revisadaEm, revisadaPor: r.revisadaPor },
-        anuncio: { enviadoEm: r.anuncioEm, revisadoEm: r.anuncioRevisadoEm, revisadoPor: r.anuncioRevisadoPor, observacao: r.anuncioObs || null },
+        anuncio: { enviadoEm: r.anuncioEm, revisadoEm: r.anuncioRevisadoEm, revisadoPor: r.anuncioRevisadoPor, observacao: r.anuncioObs || null, mlSituacao: lerSituacaoML(r.anuncioMlSituacao) },
       })),
     });
   } catch (e) { next(e); }
@@ -187,9 +192,11 @@ pendenteRecebimentoRouter.post('/anuncio/revisar', async (req, res, next) => {
     const pecaId = Number(req.body?.pecaId);
     if (!Number.isInteger(pecaId) || pecaId <= 0) return res.status(400).json({ ok: false, error: 'Informe a peca.' });
     await garantirTabelaRevisao();
+    const ml = req.body?.mlSituacao;
+    const mlSituacao = ml && typeof ml === 'object' ? JSON.stringify({ ok: !!ml.ok, texto: ml.texto ? String(ml.texto).slice(0, 80) : undefined, vinculado: !!ml.vinculado }) : null;
     const n = await prisma.$executeRawUnsafe(
-      `UPDATE "PecaEmRevisao" SET "anuncioStatus" = 'revisado', "anuncioRevisadoEm" = now(), "anuncioRevisadoPor" = $2, "anuncioObs" = $3
-       WHERE "pecaId" = $1::int AND "anuncioStatus" = 'pendente'`, pecaId, usuario(req), String(req.body?.observacao || '').trim().slice(0, 500) || null);
+      `UPDATE "PecaEmRevisao" SET "anuncioStatus" = 'revisado', "anuncioRevisadoEm" = now(), "anuncioRevisadoPor" = $2, "anuncioObs" = $3, "anuncioMlSituacao" = $4
+       WHERE "pecaId" = $1::int AND "anuncioStatus" = 'pendente'`, pecaId, usuario(req), String(req.body?.observacao || '').trim().slice(0, 500) || null, mlSituacao);
     if (!n) return res.status(400).json({ ok: false, error: 'Esta peca nao esta aguardando revisao de anuncio.' });
     res.json({ ok: true });
   } catch (e) { next(e); }

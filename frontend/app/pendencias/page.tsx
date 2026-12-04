@@ -511,7 +511,7 @@ type ItemAnuncio = {
   links: { ml: string | null; shopee: string | null; magalu: string | null; nuvemshop: boolean };
   ids?: { ml: string | null; shopee: string | null; magalu: string | null };
   devolucao: { motivo: string | null; nfEntrada: string | null; canal: string | null; revisadaEm: string | null; revisadaPor: string | null };
-  anuncio: { enviadoEm: string | null; revisadoEm: string | null; revisadoPor: string | null; observacao: string | null };
+  anuncio: { enviadoEm: string | null; revisadoEm: string | null; revisadoPor: string | null; observacao: string | null; mlSituacao?: { ok?: boolean; texto?: string; vinculado?: boolean } | null };
 };
 
 function AnuncioTab({ onMudou }: { onMudou: () => void }) {
@@ -528,13 +528,14 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
   type SitML = { consultando?: boolean; erro?: string; ok?: boolean; texto?: string; vinculado?: boolean };
   const [sitML, setSitML] = useState<Record<string, SitML>>({});
   const [rodadaML, setRodadaML] = useState(0);
+  const [pediuRevisados, setPediuRevisados] = useState(false); // nos Revisados so consulta se pedir
 
   // resultados ja obtidos e consultas em andamento: revisar um item nao refaz a consulta dos outros
   const feitosML = useRef<Record<string, SitML>>({});
   const emAndamentoML = useRef<Set<string>>(new Set<string>());
 
   useEffect(() => {
-    if (sub !== 'pendente') return;
+    if (sub !== 'pendente' && !pediuRevisados) return;
     let cancelado = false;
     const faltam: string[] = Array.from(new Set<string>(itens.map((it) => it.idPeca))).filter((sku) => !feitosML.current[sku] && !emAndamentoML.current.has(sku));
     if (!faltam.length) return;
@@ -562,10 +563,17 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
       }
     })();
     return () => { cancelado = true; };
-  }, [itens, sub, rodadaML]);
+  }, [itens, sub, rodadaML, pediuRevisados]);
+
+  // so guarda o que foi realmente confirmado (nao grava "consultando" nem falha de consulta)
+  function situacaoParaGuardar(sku: string) {
+    const r = feitosML.current[sku];
+    return r && !r.erro ? r : null;
+  }
 
   function consultarMLDeNovo() {
     feitosML.current = {};
+    if (sub === 'revisado') setPediuRevisados(true);
     setRodadaML((n) => n + 1);
   }
 
@@ -579,13 +587,13 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
     } catch (e: any) { setErro(e?.message || 'Erro ao carregar'); }
     setCarregando(false);
   }
-  useEffect(() => { carregar(sub); }, [sub]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPediuRevisados(false); carregar(sub); }, [sub]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function confirmar() {
     if (!revisarDe) return;
     setSalvando(true); setErro('');
     try {
-      const resp = await fetch(`${API}/pendencias/anuncio/revisar`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pecaId: revisarDe.pecaId, observacao: obs }) });
+      const resp = await fetch(`${API}/pendencias/anuncio/revisar`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pecaId: revisarDe.pecaId, observacao: obs, mlSituacao: situacaoParaGuardar(revisarDe.idPeca) }) });
       const d = await resp.json().catch(() => ({}));
       if (!resp.ok || d.ok === false) throw new Error(d.error || `Erro ${resp.status}`);
       // o item sai da lista na hora, sem recarregar tudo
@@ -606,7 +614,8 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
 
   // verde = publicado no Bling; vermelho = pausado/com problema/sem vinculo; azul = sem confirmacao
   const linkML = (it: ItemAnuncio) => {
-    const st = sub === 'pendente' ? sitML[it.idPeca] : undefined;
+    // consulta desta sessao; nos Revisados, sem ela, vale o que foi guardado na hora da revisao
+    const st: SitML | undefined = sitML[it.idPeca] || (sub === 'revisado' ? it.anuncio.mlSituacao || undefined : undefined);
     if (!st) return link('Mercado Livre', it.links.ml, it.ids?.ml);
     const verde = { background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' };
     const azul = { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' };
@@ -629,7 +638,7 @@ function AnuncioTab({ onMudou }: { onMudou: () => void }) {
           <button key={id} type="button" onClick={() => setSub(id)} style={{ border: '1px solid ' + (sub === id ? 'var(--gray-800)' : 'var(--border)'), background: sub === id ? 'var(--gray-800)' : 'var(--white)', color: sub === id ? '#fff' : 'var(--gray-600)', borderRadius: 999, padding: '6px 14px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>{rotulo}</button>
         ))}
         <span style={{ fontSize: 12, color: 'var(--gray-400)', alignSelf: 'center' }}>Peças liberadas da revisão de devolução: confira o anúncio antes de finalizar o fluxo</span>
-        {sub === 'pendente' && itens.length ? <button type="button" onClick={consultarMLDeNovo} disabled={Object.keys(sitML).some((k) => sitML[k].consultando)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)' }}>Consultar Mercado Livre de novo</button> : null}
+        {itens.length ? <button type="button" onClick={consultarMLDeNovo} disabled={Object.keys(sitML).some((k) => sitML[k].consultando)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', borderColor: 'var(--border)' }}>Consultar Mercado Livre de novo</button> : null}
       </div>
       <div style={{ padding: isPhone ? 14 : 28, maxWidth: 1250 }}>
         <div style={{ ...s.card, padding: '12px 16px', display: 'inline-block', minWidth: 190, marginBottom: 14 }}>
