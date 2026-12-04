@@ -10,6 +10,7 @@ import { buscarFotosDriveSku } from '../lib/fotos-cadastro';
 import { carregarAnuncioBase, skuBaseAnuncio, type AnuncioBase } from '../lib/anuncioBase';
 import { exigirFotosOficiais, garantirProdutoAtivoNoBling, lerDadosBlingSku, resolverBlingProdutoId } from '../lib/anuncioPreparar';
 import { atributosExtrasML, buscarCategoriasML, carregarFolhasMoto, detalheCategoriaML, raizesML, sugerirCategoriaML, verificarCategoriaML, ML_LOJA_BLING_ID } from '../lib/mlCategorias';
+import { aprenderCategoriaML, categoriaAprendidaML, categoriaGenerica } from '../lib/mlCategoriaAprendida';
 
 export const mlAnuncioRouter = Router();
 
@@ -84,14 +85,25 @@ mlAnuncioRouter.get('/anuncio/categorias', async (_req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Condicao (usado/novo) que vale pro Mercado Livre: a do produto no Bling, a mesma usada na criacao do anuncio.
+// O cadastro do ANB pode estar vazio ou desatualizado; so e' usado se o Bling nao responder.
+async function condicaoDoAnuncio(base: AnuncioBase, reserva?: string | null): Promise<'usado' | 'novo'> {
+  try {
+    return (await lerDadosBlingSku(base)).condicao;
+  } catch {
+    return String(reserva || base.condicao || '').toLowerCase() === 'novo' ? 'novo' : 'usado';
+  }
+}
+
 // GET /mercado-livre/anuncio/verificar-categoria?id=&condicao=usado|novo — restricoes da categoria.
 mlAnuncioRouter.get('/anuncio/verificar-categoria', async (req, res) => {
   try {
     const id = String(req.query.id || '').trim();
     if (!id) return res.status(400).json({ error: 'id obrigatorio' });
-    const condicao = String(req.query.condicao || '').toLowerCase() === 'novo' ? 'novo' : 'usado';
+    const condicaoTela = String(req.query.condicao || '').toLowerCase() === 'novo' ? 'novo' : 'usado';
     const skuQ = skuBaseAnuncio(req.query.sku);
     const baseQ = skuQ ? await carregarAnuncioBase(skuQ).catch(() => null) : null;
+    const condicao = baseQ ? await condicaoDoAnuncio(baseQ, condicaoTela) : condicaoTela;
     const ver = await verificarCategoriaML(id, condicao, { modelo: baseQ?.moto?.modelo || null });
     res.json({ consulta: 'ok', ...ver });
   } catch (e: any) {
@@ -104,11 +116,17 @@ async function categoriaDaLinha(base: AnuncioBase, sku: string, condicao: 'usado
   const pre = await categoriaDoPreCadastro(sku);
   const out: any = { categoriaPreCadastro: pre };
   try {
-    const sug = await sugerirCategoriaML({ usuario, titulo: base.descricao, marca: base.moto?.marca, modelo: base.moto?.modelo, condicao, modo, preCadastroId: pre?.id || null });
+    let sug: any = await sugerirCategoriaML({ usuario, titulo: base.descricao, marca: base.moto?.marca, modelo: base.moto?.modelo, condicao, modo, preCadastroId: pre?.id || null });
+    // Automatico caindo em "Outros" (ou sem categoria): reaproveita a sua ultima escolha para este tipo de peca.
+    if (modo === 'auto' && (!sug || categoriaGenerica(sug.nome))) {
+      const f = await categoriaAprendidaML(base.descricao, base.moto?.marca, condicao);
+      if (f) sug = { id: f.id, nome: f.nome, caminho: f.caminho, origem: 'aprendida', confianca: 'alta', alternativas: sug ? [{ id: sug.id, nome: sug.nome, caminho: sug.caminho }] : [] };
+    }
     if (sug) {
       const ver = await verificarCategoriaML(sug.id, condicao, { modelo: base.moto?.modelo || null });
       out.fichaFaltando = ver.fichaFaltando;
       out.categoriaAtual = { id: sug.id, nivel4: sug.nome, caminho: sug.caminho, permitido: ver.ok, generica: /^outros$/i.test(sug.nome) };
+      if (modo === 'ia' && ver.ok) await aprenderCategoriaML(base.descricao, base.moto?.marca, condicao, sug.id);
       out.restricoes = ver.restricoes;
       out.avisos = ver.avisos;
       out.sugestaoOrigem = sug.origem;
@@ -135,11 +153,27 @@ mlAnuncioRouter.post('/anuncio/sugerir-ia', async (req, res) => {
     if (!sku) return res.status(400).json({ error: 'sku obrigatorio' });
     const base = await carregarAnuncioBase(sku);
     if (!base) return res.status(404).json({ error: 'SKU nao encontrado no ANB (nem em Pecas, nem no pre-cadastro).' });
-    const condicao: 'usado' | 'novo' = String(base.condicao || '').toLowerCase() === 'novo' ? 'novo' : 'usado';
+    const condicao = await condicaoDoAnuncio(base);
     const dados = await categoriaDaLinha(base, sku, condicao, String((req as any).authUser?.username || '').trim() || null, 'ia');
     res.json({ ok: true, ...dados });
   } catch (e: any) {
     res.status(502).json({ error: e?.message || 'Erro ao sugerir a categoria com IA' });
+  }
+});
+
+// POST /mercado-livre/anuncio/aprender-categoria — body: { sku, categoriaId }. Chamado quando a categoria e' escolhida a mao.
+mlAnuncioRouter.post('/anuncio/aprender-categoria', async (req, res) => {
+  try {
+    const sku = skuBaseAnuncio(req.body?.sku);
+    const categoriaId = String(req.body?.categoriaId || '').trim();
+    const base = sku && categoriaId ? await carregarAnuncioBase(sku) : null;
+    if (!base) return res.status(400).json({ error: 'sku e categoriaId obrigatorios' });
+    const condicao = await condicaoDoAnuncio(base);
+    const ver = await verificarCategoriaML(categoriaId, condicao, { modelo: base.moto?.modelo || null });
+    const aprendida = ver.ok ? await aprenderCategoriaML(base.descricao, base.moto?.marca, condicao, categoriaId) : false;
+    res.json({ ok: true, aprendida });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || 'Erro ao guardar a categoria' });
   }
 });
 
@@ -186,7 +220,7 @@ mlAnuncioRouter.post('/anuncio/buscar', async (req, res, next) => {
         const base = await carregarAnuncioBase(sku);
         if (!base) { linhas[i] = { sku, encontrado: false, erro: 'SKU nao encontrado no ANB (nem em Pecas, nem no pre-cadastro).' }; continue; }
 
-        const condicao: 'usado' | 'novo' = String(base.condicao || '').toLowerCase() === 'novo' ? 'novo' : 'usado';
+        let condicao: 'usado' | 'novo' = String(base.condicao || '').toLowerCase() === 'novo' ? 'novo' : 'usado';
         const linha: any = {
           sku,
           origem: base.origem,
@@ -211,6 +245,9 @@ mlAnuncioRouter.post('/anuncio/buscar', async (req, res, next) => {
         linha.jaTemAnuncio = !!existente;
         linha.mercadoLivreItemId = existente?.mlId || existente?.blingAnuncioId || null;
         if (existente) { linha.categoriaAtual = null; linha.categoriaPendente = false; linhas[i] = linha; continue; }
+
+        condicao = await condicaoDoAnuncio(base);
+        linha.condicao = condicao;
 
         // SEM IA da Claude: pre-cadastro -> sugestao do proprio ML -> IA ja guardada -> palavras fortes; senao fica sem categoria.
         Object.assign(linha, await categoriaDaLinha(base, sku, condicao, String((req as any).authUser?.username || '').trim() || null, 'auto'));
@@ -335,6 +372,8 @@ mlAnuncioRouter.post('/anuncio/criar', async (req, res) => {
       }
       aviso = 'O Bling informou erro na publicacao, mas o anuncio ja esta no Mercado Livre — confira.';
     }
+
+    await aprenderCategoriaML(base.descricao, base.moto?.marca, dados.condicao, categoriaId);
 
     // 6) Espera o ID do ML (MLB...) aparecer no anuncio do Bling (tempo curto: o proxy limita a 30s).
     let mlId = '';

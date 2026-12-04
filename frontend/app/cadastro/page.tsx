@@ -2810,6 +2810,8 @@ No marketplace: ${data.marketplace_acao}.` : ''}${Array.isArray(data.removidoNoB
         const data = await readApiResponse(resp, 'Erro ao verificar a categoria');
         restricoes = Array.isArray(data.restricoes) ? data.restricoes : [];
         fichaML = Array.isArray(data.fichaFaltando) ? data.fichaFaltando : [];
+        // Escolha a mao sem restricao: o sistema aprende para este tipo de peca (nao atrasa nem trava a tela).
+        if (!restricoes.length) void fetch(`${API}/mercado-livre/anuncio/aprender-categoria`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sku, categoriaId }) }).catch(() => undefined);
       } catch (e: any) {
         restricoes = [`Não consegui verificar as restrições da categoria: ${e?.message || e}`];
       }
@@ -3234,12 +3236,12 @@ No marketplace: ${data.marketplace_acao}.` : ''}${Array.isArray(data.removidoNoB
                                   )}
                                   {mk === 'mercado-livre' && !mp.categoriaPendente && mp.sugestaoOrigem && (
                                     <div style={{ fontSize: 11, color: 'var(--gray-500)' }}>
-                                      {mp.sugestaoOrigem === 'pre' ? 'Categoria do pré-cadastro' : mp.sugestaoOrigem === 'ml' ? 'Sugestão do Mercado Livre' : mp.sugestaoOrigem === 'ia' ? 'Sugestão da IA' : 'Sugestão por palavras — confira'}
+                                      {mp.sugestaoOrigem === 'pre' ? 'Categoria do pré-cadastro' : mp.sugestaoOrigem === 'ml' ? 'Sugestão do Mercado Livre' : mp.sugestaoOrigem === 'ia' ? 'Sugestão da IA' : mp.sugestaoOrigem === 'aprendida' ? 'Sua última escolha para este tipo de peça' : 'Sugestão por palavras — confira'}
                                     </div>
                                   )}
                                   {mk === 'mercado-livre' && mp.categoriaPreCadastro && String(mp.categoriaPreCadastro.id) !== String(mp.categoriaEscolhidaId) && (
                                     <div style={{ fontSize: 11, color: 'var(--gray-500)' }}>
-                                      Pré-cadastro: {mp.categoriaPreCadastro.nome} ({mp.categoriaPreCadastro.id}){mp.sugestaoOrigem === 'ml' ? ' · sugestão do Mercado Livre' : mp.sugestaoOrigem === 'ia' ? ' · sugestão da IA' : mp.sugestaoOrigem === 'palavras' ? ' · por palavras (IA indisponível — confira)' : ''}
+                                      Pré-cadastro: {mp.categoriaPreCadastro.nome} ({mp.categoriaPreCadastro.id}){mp.sugestaoOrigem === 'ml' ? ' · sugestão do Mercado Livre' : mp.sugestaoOrigem === 'ia' ? ' · sugestão da IA' : mp.sugestaoOrigem === 'aprendida' ? ' · sua última escolha' : mp.sugestaoOrigem === 'palavras' ? ' · por palavras (IA indisponível — confira)' : ''}
                                     </div>
                                   )}
                                   {mp.restricoes && mp.restricoes.length > 0 && (
