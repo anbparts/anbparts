@@ -298,6 +298,22 @@ anuncioVinculosRouter.post('/adotar', async (req, res) => {
   }
 });
 
+// Anuncios do ML desse produto no Bling, em qualquer situacao (publicado, rascunho, com problema, pausado).
+async function anunciosMLDoProduto(blingProdutoId: string | number) {
+  const achados = new Map<string, { id: string; mlId: string | null }>();
+  for (const situacao of [0, 1, 2, 3, 4]) {
+    try {
+      const r = await blingReq(`/anuncios?idProduto=${blingProdutoId}&limite=20&tipoIntegracao=MercadoLivre&idLoja=${ML_LOJA_BLING_ID}${situacao ? `&situacao=${situacao}` : ''}`) as any;
+      for (const a of (Array.isArray(r?.data) ? r.data : [])) if (a?.id) achados.set(String(a.id), { id: String(a.id), mlId: a.anuncioLoja?.id ? String(a.anuncioLoja.id) : null });
+    } catch (e: any) {
+      // a consulta sem filtro precisa funcionar; as por situacao sao reforco
+      if (!situacao && !naoEncontrado(e)) throw e;
+    }
+    await dormir(250);
+  }
+  return Array.from(achados.values());
+}
+
 // POST /anuncio-vinculos/remover — body: { sku, marketplace, alvo: 'sistema' | 'sistema_bling' }.
 anuncioVinculosRouter.post('/remover', async (req, res) => {
   try {
@@ -343,19 +359,25 @@ anuncioVinculosRouter.post('/remover', async (req, res) => {
       const lojaId = lojas[mk];
       const blingProdutoId = await resolverBlingProdutoId(base);
 
+      // Mercado Livre: o ANUNCIO sai ANTES do vinculo. Apagando o vinculo primeiro, a busca por produto pode
+      // deixar de achar o anuncio e ele sobra no Bling.
+      if (mk === 'mercado-livre') {
+        const anuncios = await anunciosMLDoProduto(blingProdutoId);
+        for (const a of anuncios) {
+          await blingReq(`/anuncios/${a.id}?tipoIntegracao=MercadoLivre&idLoja=${ML_LOJA_BLING_ID}`, { method: 'DELETE' });
+          removidoNoBling.push(`anuncio ${a.id}${a.mlId ? ` (${a.mlId})` : ''}`);
+          await dormir(300);
+        }
+        const sobraram = anuncios.length ? await anunciosMLDoProduto(blingProdutoId) : [];
+        if (sobraram.length) return res.status(400).json({ error: `O Bling aceitou o pedido mas o anuncio ${sobraram.map((a) => a.id).join(', ')} continua la. Nada mais foi apagado: exclua o anuncio no Bling e tente de novo.` });
+        if (!anuncios.length) marketplaceFeito = 'ATENCAO: nenhum anuncio do Mercado Livre foi encontrado no Bling para este produto; se ele ainda aparecer la, exclua pelo proprio Bling';
+      }
+
       if (lojaId) {
         const r = await blingReq(`/produtos/lojas?idProduto=${blingProdutoId}&idLoja=${lojaId}&limite=20`) as any;
         for (const v of (Array.isArray(r?.data) ? r.data : [])) {
           await blingReq(`/produtos/lojas/${v.id}`, { method: 'DELETE' });
           removidoNoBling.push(`vinculo ${v.id}${v.codigo ? ` (${v.codigo})` : ''}`);
-          await dormir(300);
-        }
-      }
-      if (mk === 'mercado-livre') {
-        const r = await blingReq(`/anuncios?idProduto=${blingProdutoId}&limite=20&tipoIntegracao=MercadoLivre&idLoja=${ML_LOJA_BLING_ID}`) as any;
-        for (const a of (Array.isArray(r?.data) ? r.data : [])) {
-          await blingReq(`/anuncios/${a.id}?tipoIntegracao=MercadoLivre&idLoja=${ML_LOJA_BLING_ID}`, { method: 'DELETE' });
-          removidoNoBling.push(`anuncio ${a.id}${a.anuncioLoja?.id ? ` (${a.anuncioLoja.id})` : ''}`);
           await dormir(300);
         }
       }
