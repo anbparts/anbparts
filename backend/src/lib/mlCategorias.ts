@@ -10,8 +10,8 @@ import { prisma } from './prisma';
 const ML_API = 'https://api.mercadolibre.com';
 export const ML_LOJA_BLING_ID = 205204423; // loja "Mercado Livre" no Bling
 
-// Raizes de moto dentro de "Acessorios para Veiculos" (MLB5672).
-const RAIZES_MOTO = ['MLB243551' /* Pecas de Motos e Quadriciclos */, 'MLB1771' /* Aces. de Motos e Quadriciclos */];
+// Raizes de moto dentro de "Acessorios para Veiculos" (MLB5672). Rodas, pneus e fluidos de moto ficam fora das duas principais.
+const RAIZES_MOTO = ['MLB243551' /* Pecas de Motos e Quadriciclos */, 'MLB1771' /* Aces. de Motos e Quadriciclos */, 'MLB22727' /* Rodas > Rodas para Motos */, 'MLB3933' /* Pneus e Acessorios > Pneus para Motos */, 'MLB439944' /* Lubrificantes e Fluidos > Motos */];
 const RAIZES_OUTROS = ['MLB243552' /* Pecas > Outros */, 'MLB3936' /* Aces > Outros */];
 
 export type FolhaML = { id: string; nome: string; caminho: string };
