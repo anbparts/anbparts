@@ -855,7 +855,7 @@ export default function VendasBlingPage() {
     setPedidosManuaisSelecionados(Array.from(new Set(pedidoIds)));
   }
 
-  // Etiqueta de transporte (PDF 100x150 mm p/ impressora termica) dos pedidos selecionados. Shopee e Mercado Livre (1 PDF por marketplace).
+  // Etiqueta de transporte (PDF 100x150 mm p/ impressora termica) dos pedidos selecionados. Shopee e Mercado Livre (1 PDF por pedido, salvo direto em Downloads).
   const [gerandoEtiquetaTransporte, setGerandoEtiquetaTransporte] = useState(false);
   async function gerarEtiquetaTransporte() {
     if (!pedidosManuaisSelecionados.length) {
@@ -877,22 +877,26 @@ export default function VendasBlingPage() {
         alert(`${data.error || 'Erro ao gerar a etiqueta de transporte'}${detalhes(data.falhas, 'Falhas')}${detalhes(data.ignorados, 'Ignorados')}`);
         return;
       }
-      const arquivos: { canal: string; pdfBase64: string }[] = Array.isArray(data.arquivos) && data.arquivos.length
+      const arquivos: { canal: string; pedidoNum?: string; pdfBase64: string }[] = Array.isArray(data.arquivos) && data.arquivos.length
         ? data.arquivos
         : [{ canal: 'transporte', pdfBase64: String(data.pdfBase64 || '') }];
-      arquivos.forEach((arq, idx) => {
+      // 1 PDF por pedido, salvo direto na pasta Downloads (sem abrir aba). Pausa curta entre os downloads p/ o navegador nao bloquear.
+      for (let idx = 0; idx < arquivos.length; idx++) {
+        const arq = arquivos[idx];
         const bin = atob(String(arq.pdfBase64 || ''));
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-        const aba = idx === 0 ? window.open(url, '_blank') : null; // so a primeira abre em aba; as demais baixam (evita bloqueio de pop-up)
-        if (!aba) {
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `etiqueta-${String(arq.canal || 'transporte').toLowerCase().replace(/\s+/g, '-')}.pdf`;
-          a.click();
-        }
-      });
+        const a = document.createElement('a');
+        a.href = url;
+        const nome = String(arq.pedidoNum || arq.canal || 'transporte').replace(/[^\w.-]+/g, '-');
+        a.download = `etiqueta-${nome}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        if (idx < arquivos.length - 1) await new Promise((r) => setTimeout(r, 400));
+      }
       const avisos = [...(data.avisos || [])].map((t: string) => `- ${t}`).join('\n');
       const extra = `${detalhes(data.falhas, 'Nao geradas')}${detalhes(data.ignorados, 'Ignorados (outro canal ou sem numero da loja)')}${avisos ? `\n\n${avisos}` : ''}`;
       if (extra) alert(`Etiquetas geradas: ${data.total}.${extra}`);

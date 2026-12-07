@@ -29,8 +29,8 @@ const ehShopee = (canal: any) => /shopee|shoppe/i.test(String(canal || ''));
 const ehML = (canal: any) => /mercado\s*livre|mercadolivre|meli/i.test(String(canal || ''));
 
 // POST /etiquetas-transporte/pedidos { pedidoIds: number[] }
-// Cada pedido e' resolvido pelo seu marketplace (Shopee / Mercado Livre); sai 1 PDF por marketplace.
-// -> { ok, arquivos:[{canal,pdfBase64,total}], pdfBase64 (1o arquivo), total, ignorados:[{pedidoNum,motivo}], falhas:[{pedidoNum,orderSn,motivo}], avisos:[] }
+// Cada pedido e' resolvido pelo seu marketplace (Shopee / Mercado Livre); sai 1 PDF por pedido.
+// -> { ok, arquivos:[{canal,pedidoNum,pdfBase64,total}], pdfBase64 (1o arquivo), total, ignorados:[{pedidoNum,motivo}], falhas:[{pedidoNum,orderSn,motivo}], avisos:[] }
 etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
   try {
     const ids: string[] = Array.isArray(req.body?.pedidoIds) ? req.body.pedidoIds.map((x: any) => String(Number(x) || '')).filter(Boolean) : [];
@@ -59,27 +59,27 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
       return res.status(400).json({ ok: false, error: 'Nenhum dos pedidos selecionados e da Shopee ou do Mercado Livre (ou falta o numero da loja).', ignorados });
     }
 
-    const arquivos: { canal: string; pdfBase64: string; total: number }[] = [];
     const falhas: { pedidoNum: string; orderSn: string; motivo: string }[] = [];
     const avisos: string[] = [];
     const erros: string[] = [];
 
-    if (shopeePorSn.size) {
+    // 1 PDF por pedido (nao agrupa): cada pedido e' resolvido sozinho no seu marketplace.
+    const arquivosPedido: { canal: string; pedidoNum: string; pdfBase64: string; total: number }[] = [];
+    for (const [sn, pedidoNum] of Array.from(shopeePorSn.entries())) {
       try {
-        const r = await etiquetaShopee(Array.from(shopeePorSn.keys()));
-        const f = r.falhas.map((x) => ({ pedidoNum: shopeePorSn.get(x.orderSn) || '', orderSn: x.orderSn, motivo: `Shopee: ${x.motivo}` }));
-        falhas.push(...f);
-        if (r.resultado) { arquivos.push({ canal: 'Shopee', pdfBase64: r.resultado.pdf.toString('base64'), total: shopeePorSn.size - f.length }); avisos.push(...r.resultado.avisos); }
-      } catch (e: any) { erros.push(`Shopee: ${e?.message || e}`); }
+        const r = await etiquetaShopee([sn]);
+        for (const x of r.falhas) falhas.push({ pedidoNum, orderSn: x.orderSn, motivo: `Shopee: ${x.motivo}` });
+        if (r.resultado) { arquivosPedido.push({ canal: 'Shopee', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
+      } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Shopee: ${e?.message || e}` }); }
     }
-    if (mlPorRef.size) {
+    for (const [sn, pedidoNum] of Array.from(mlPorRef.entries())) {
       try {
-        const r = await etiquetaMercadoLivre(Array.from(mlPorRef.keys()));
-        const f = r.falhas.map((x) => ({ pedidoNum: mlPorRef.get(x.orderSn) || '', orderSn: x.orderSn, motivo: `Mercado Livre: ${x.motivo}` }));
-        falhas.push(...f);
-        if (r.resultado) { arquivos.push({ canal: 'Mercado Livre', pdfBase64: r.resultado.pdf.toString('base64'), total: mlPorRef.size - f.length }); avisos.push(...r.resultado.avisos); }
-      } catch (e: any) { erros.push(`Mercado Livre: ${e?.message || e}`); }
+        const r = await etiquetaMercadoLivre([sn]);
+        for (const x of r.falhas) falhas.push({ pedidoNum, orderSn: x.orderSn, motivo: `Mercado Livre: ${x.motivo}` });
+        if (r.resultado) { arquivosPedido.push({ canal: 'Mercado Livre', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
+      } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Mercado Livre: ${e?.message || e}` }); }
     }
+    const arquivos = arquivosPedido;
 
     if (!arquivos.length) {
       return res.status(502).json({ ok: false, error: erros.join(' | ') || 'Nenhuma etiqueta foi gerada.', falhas, ignorados });
