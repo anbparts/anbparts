@@ -452,6 +452,11 @@ export default function DashboardPage() {
     );
   }
 
+  // % em relacao ao Total de Pecas (card "Pecas em estoque")
+  const pctDoTotalPecas = (qtd: any) => (Number(dash?.totalPecas) > 0
+    ? `${((Number(qtd) || 0) / Number(dash?.totalPecas) * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+    : '');
+
   const cards: any[] = [
     {
       label: 'Mercado Pago',
@@ -496,8 +501,8 @@ export default function DashboardPage() {
       sub: `${dash?.totalIdsDisponiveis || 0} IDs/SKUs-base unicos`,
       details: [
         { label: 'Total de Pecas:', value: (dash?.totalPecas || 0).toLocaleString('pt-BR') },
-        { label: 'Vendidas no sistema:', value: (dash?.totalVendidas || 0).toLocaleString('pt-BR') },
-        { label: 'Qtd Pecas Prejuizo:', value: (dash?.totalPrejuizo || 0).toLocaleString('pt-BR') },
+        { label: 'Vendidas no sistema:', value: (dash?.totalVendidas || 0).toLocaleString('pt-BR'), pct: pctDoTotalPecas(dash?.totalVendidas) },
+        { label: 'Qtd Pecas Prejuizo:', value: (dash?.totalPrejuizo || 0).toLocaleString('pt-BR'), pct: pctDoTotalPecas(dash?.totalPrejuizo) },
       ],
     },
   ];
@@ -663,7 +668,10 @@ export default function DashboardPage() {
                       {(card as any).details.map((detail: any) => (
                         <div key={detail.label} style={s.statRow}>
                           <span style={statLabelStyle}>{detail.label}</span>
-                          <span style={statValueStyle}>{detail.value}</span>
+                          <span style={statValueStyle}>
+                            {detail.value}
+                            {detail.pct ? <span style={{ marginLeft: 4, fontSize: 9.5, fontWeight: 500, color: 'var(--gray-400)' }}>({detail.pct})</span> : null}
+                          </span>
                         </div>
                       ))}
                     </div>
