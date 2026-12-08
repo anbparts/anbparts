@@ -261,6 +261,7 @@ export default function DashboardPage() {
   const [dash, setDash] = useState<any>(null);
   const [motos, setMotos] = useState<any[]>([]);
   const [skuPorMoto, setSkuPorMoto] = useState<Record<number, string[]>>({});
+  const [considerarPreCad, setConsiderarPreCad] = useState(false);
   const [filtroMarcaMoto, setFiltroMarcaMoto] = useState('');
   const [resumoVendasMes, setResumoVendasMes] = useState<any>(null);
   const [loadingResumoVendasMes, setLoadingResumoVendasMes] = useState(true);
@@ -517,9 +518,13 @@ export default function DashboardPage() {
     ? motos.filter((moto) => String(moto?.marca || '').trim() === filtroMarcaMoto)
     : motos;
 
+  // "Considerar Pre-cadastro": soma ao card da moto o que ainda esta no pre-cadastro (visao de onde ela vai chegar)
+  const preQtd = (moto: any) => (considerarPreCad ? Number(moto?.preCadQtd || 0) : 0);
+  const preVl = (moto: any) => (considerarPreCad ? Number(moto?.preCadValorLiq || 0) : 0);
+
   // Total geral (todas as motos, independente do filtro de marca) — base pro % de cada moto.
   // Usa o valor liquido (vlEstoque = valorLiq das pecas disponiveis), nao o preco ML bruto.
-  const valorEstoqueTotalGeral = motos.reduce((sum, moto) => sum + Number(moto.vlEstoque || 0), 0);
+  const valorEstoqueTotalGeral = motos.reduce((sum, moto) => sum + Number(moto.vlEstoque || 0) + preVl(moto), 0);
 
   const totaisVendasMes = resumoVendasMes?.totaisGerais || {
     totalPedidos: 0,
@@ -761,6 +766,11 @@ export default function DashboardPage() {
           </div>
 
           {!loadingMotos && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <label title="Soma ao card de cada moto as pecas do pre-cadastro (exceto sucata e prejuizo)" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--ink)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={considerarPreCad} onChange={(event) => setConsiderarPreCad(event.target.checked)} />
+              Considerar Pré-cadastro
+            </label>
             <select
               value={filtroMarcaMoto}
               onChange={(event) => setFiltroMarcaMoto(event.target.value)}
@@ -780,6 +790,7 @@ export default function DashboardPage() {
                 <option key={marca} value={marca}>{marca}</option>
               ))}
             </select>
+            </div>
           )}
         </div>
 
@@ -788,11 +799,14 @@ export default function DashboardPage() {
         ) : (
           <div style={s.mGrid}>
             {motosFiltradas.map((moto) => {
-            const totalPecasMoto = (moto.qtdDisp || 0) + (moto.qtdVendidas || 0);
+            const qtdEstoqueMoto = (moto.qtdDisp || 0) + preQtd(moto);
+            const vlEstoqueMoto = Number(moto.vlEstoque || 0) + preVl(moto);
+            const lucroMoto = Number(moto.lucro || 0) + preVl(moto);
+            const totalPecasMoto = qtdEstoqueMoto + (moto.qtdVendidas || 0);
             const pctVendida = totalPecasMoto > 0 ? Math.round(((moto.qtdVendidas || 0) / totalPecasMoto) * 100) : 0;
             const pctRecuperada = moto.pctRecuperada || 0;
-            const pctLucroPrev = (moto.precoCompra || 0) > 0 ? ((moto.lucro || 0) / moto.precoCompra) * 100 : 0;
-            const pctEstoqueMoto = valorEstoqueTotalGeral > 0 ? (Number(moto.vlEstoque || 0) / valorEstoqueTotalGeral) * 100 : 0;
+            const pctLucroPrev = (moto.precoCompra || 0) > 0 ? (lucroMoto / moto.precoCompra) * 100 : 0;
+            const pctEstoqueMoto = valorEstoqueTotalGeral > 0 ? (vlEstoqueMoto / valorEstoqueTotalGeral) * 100 : 0;
             const skus = skuPorMoto[moto.id] || [];
 
             return (
@@ -873,14 +887,14 @@ export default function DashboardPage() {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 10, marginBottom: 12 }}>
                   {[
-                    { label: 'Em estoque', value: moto.qtdDisp, color: 'var(--sage)' },
+                    { label: 'Em estoque', value: qtdEstoqueMoto, color: 'var(--sage)', extra: preQtd(moto) > 0 ? `(+${preQtd(moto)} pré)` : '', extraTitle: 'Quantidade que ainda esta no pre-cadastro, ja somada' },
                     { label: 'Vendidas', value: moto.qtdVendidas, color: 'var(--ink)' },
                     { label: 'Preco compra', value: fmt(moto.precoCompra || 0), color: 'var(--blue-500)', sm: true, extra: Number(moto.valorFipe) > 0 && Number(moto.precoCompra) > 0 ? `(${Math.round((Number(moto.precoCompra) / Number(moto.valorFipe)) * 100)}%)` : '', extraTitle: 'Preco pago na moto em relacao ao valor FIPE informado no cadastro' },
                     { label: 'Receita liq.', value: fmt(moto.vlVendidas || 0), color: 'var(--amber)', sm: true },
                     {
                       label: 'Lucro prev.',
-                      value: fmt(moto.lucro || 0),
-                      color: (moto.lucro || 0) >= 0 ? 'var(--sage)' : 'var(--red)',
+                      value: fmt(lucroMoto),
+                      color: lucroMoto >= 0 ? 'var(--sage)' : 'var(--red)',
                       sm: true,
                     },
                     {
@@ -889,7 +903,7 @@ export default function DashboardPage() {
                       color: pctLucroPrev >= 0 ? 'var(--sage)' : 'var(--red)',
                       sm: true,
                     },
-                    { label: 'Vr Estoq. Disp.', value: fmt(moto.vlEstoque || 0), color: 'var(--blue-500)', sm: true },
+                    { label: 'Vr Estoq. Disp.', value: fmt(vlEstoqueMoto), color: 'var(--blue-500)', sm: true },
                     {
                       label: '% Estoq. Disp.',
                       value: `${pctEstoqueMoto.toFixed(1).replace('.', ',')}%`,

@@ -440,6 +440,36 @@ motosRouter.get('/', async (req, res, next) => {
       detranByMoto.set(row.motoId, current);
     }
 
+    // Pre-cadastro (ainda nao virou Peca): usado pelo "Considerar Pre-cadastro" do Dashboard.
+    // Fora: sucata, peca restrita (vai direto para prejuizo) e SKU que ja existe no estoque (evita contar 2x).
+    // Valor liquido previsto = mesma conta da finalizacao do cadastro (preco - frete padrao - taxa padrao).
+    const preCadByMoto = new Map<number, { qtd: number; valorLiq: number }>();
+    try {
+      const preCad: any[] = await (prisma as any).cadastroPeca.findMany({
+        where: { status: 'pre_cadastro', sucata: false, pecaRestrita: false },
+        select: { motoId: true, idPeca: true, precoVenda: true, estoque: true },
+      });
+      const jaNoEstoque = new Set<string>((await prisma.peca.findMany({
+        where: { idPeca: { in: preCad.map((c) => String(c.idPeca)) } },
+        select: { idPeca: true },
+      })).map((p: any) => String(p.idPeca)));
+      const cfg: any = await prisma.blingConfig.findFirst();
+      const fretePadrao = Number(cfg?.fretePadrao || 29.9);
+      const taxaPadraoPct = Number(cfg?.taxaPadraoPct || 17);
+      for (const c of preCad) {
+        if (jaNoEstoque.has(String(c.idPeca))) continue;
+        const qtd = Math.max(1, Number(c.estoque) || 1);
+        const preco = Number(c.precoVenda) || 0;
+        const liqUnit = preco > 0 ? preco - fretePadrao - preco * taxaPadraoPct / 100 : 0; // sem preco ainda: conta so a quantidade
+        const atual = preCadByMoto.get(c.motoId) || { qtd: 0, valorLiq: 0 };
+        atual.qtd += qtd;
+        atual.valorLiq = Math.round((atual.valorLiq + liqUnit * qtd) * 100) / 100;
+        preCadByMoto.set(c.motoId, atual);
+      }
+    } catch (e: any) {
+      console.error('[motos] falha ao somar pre-cadastro:', e?.message || e);
+    }
+
     const result = motos.map((m: any) => {
       const disponiveis = disponiveisByMoto.get(m.id) || { qtd: 0, precoML: 0, valorLiq: 0 };
       const vendidas = vendidasByMoto.get(m.id) || { qtd: 0, precoML: 0, valorLiq: 0 };
@@ -492,6 +522,8 @@ motosRouter.get('/', async (req, res, next) => {
         notaFiscalEntradaData: m.notaFiscalEntradaData,
         qtdDisp:        disponiveis.qtd,
         qtdVendidas:    vendidas.qtd,
+        preCadQtd:      preCadByMoto.get(m.id)?.qtd || 0,
+        preCadValorLiq: preCadByMoto.get(m.id)?.valorLiq || 0,
         receitaTotal:   receita,
         valorEstoque:   valorEst,
         vlVendidas,
