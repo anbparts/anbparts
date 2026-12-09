@@ -55,6 +55,17 @@ function roundMoney(value: number) {
   return Math.round(value * 100) / 100;
 }
 
+function PreCadastroBadge({ item }: { item: any }) {
+  const selo: any = { display: 'inline-block', fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 999, whiteSpace: 'nowrap', background: '#ede9fe', color: '#6d28d9', border: '1px solid #c4b5fd' };
+  return (
+    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 3, alignItems: 'center' }}>
+      <span style={selo}>Pré-cadastro</span>
+      {item?.sucata ? <span style={{ ...selo, background: '#f1f5f9', color: '#475569', borderColor: '#cbd5e1' }}>Sucata</span> : null}
+      {item?.pecaRestrita ? <span style={{ ...selo, background: '#fef2f2', color: '#b91c1c', borderColor: '#fecaca' }}>Restrita</span> : null}
+    </span>
+  );
+}
+
 function hasDetranEtiqueta(value: any) {
   return Boolean(String(value || '').trim());
 }
@@ -3289,6 +3300,25 @@ export default function EstoquePage() {
   )).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
   const shouldGroupByCaixa = filters.caixas.length > 0 && filters.orderBy === 'localizacao';
   const displayedPecas = data.data || [];
+  // Achadas na pesquisa mas ainda paradas no pre-cadastro: linhas so de consulta (sem selecao e sem botoes).
+  const preCadastrados: any[] = Array.isArray(data.preCadastro) ? data.preCadastro : [];
+  const celulaPreCadastro = (coluna: string, c: any) => {
+    switch (coluna) {
+      case 'motoId': return c.motoId;
+      case 'idPeca': return <span style={{ fontFamily: 'Geist Mono, monospace', fontWeight: 700 }}>{c.idPeca}</span>;
+      case 'moto': return [c.moto?.marca, c.moto?.modelo].filter(Boolean).join(' ');
+      case 'descricao': return c.descricao;
+      case 'categoria': return nomeCategoriaPeca(c.idPeca) || '—';
+      case 'localizacao': return c.localizacao || '—';
+      case 'cadastro': return c.cadastro ? new Date(c.cadastro).toLocaleDateString('pt-BR') : '—';
+      case 'precoML': return fmt(Number(c.precoML) || 0);
+      case 'detranEtiqueta': return c.detranEtiqueta || '—';
+      case 'status': return <PreCadastroBadge item={c} />;
+      case 'select':
+      case 'actions': return null;
+      default: return '—';
+    }
+  };
   const selectedPecas = selectedPecaIds
     .map((id) => selectedPecasById[id] || displayedPecas.find((peca: any) => peca.id === id))
     .filter((peca: any) => Boolean(peca));
@@ -3885,9 +3915,20 @@ export default function EstoquePage() {
             <div style={{ padding: isPhone ? 12 : 14, display: 'grid', gap: 12 }}>
               {loading ? (
                 <div style={{ ...cs.sCard, textAlign: 'center', color: 'var(--ink-muted)' }}>Carregando...</div>
-              ) : displayedPecas.length === 0 ? (
+              ) : displayedPecas.length === 0 && preCadastrados.length === 0 ? (
                 <div style={{ ...cs.sCard, textAlign: 'center', color: 'var(--ink-muted)' }}>Nenhuma peca encontrada</div>
-              ) : displayedPecas.map((p: any, index: number) => {
+              ) : [...preCadastrados.map((c: any) => (
+                <div key={`pre-${c.id}`} style={{ ...cs.sCard, background: '#f5f3ff', border: '1px solid #c4b5fd' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span style={{ fontFamily: 'Geist Mono, monospace', fontSize: 12.5, fontWeight: 700 }}>{c.idPeca}</span>
+                    <PreCadastroBadge item={c} />
+                  </div>
+                  <div style={{ fontSize: 13, marginTop: 6 }}>{c.descricao}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>
+                    {[c.moto?.marca, c.moto?.modelo].filter(Boolean).join(' ')} · {fmt(Number(c.precoML) || 0)}{c.localizacao ? ` · ${c.localizacao}` : ''} · Qtd {c.estoque}
+                  </div>
+                </div>
+              )), ...displayedPecas.map((p: any, index: number) => {
                 const motoLabel = [p.moto?.marca, p.moto?.modelo].filter(Boolean).join(' ');
                 const bloqueadaPrejuizo = isPrejuizoPeca(p);
                 const caixaAtual = displayCaixaLabel(p.localizacao);
@@ -3985,7 +4026,7 @@ export default function EstoquePage() {
                     </div>
                   </Fragment>
                 );
-              })}
+              })]}
             </div>
           ) : (
             <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
@@ -4039,9 +4080,17 @@ export default function EstoquePage() {
                 <tbody>
                   {loading ? (
                     <tr><td colSpan={tableHeaders.length} style={{ ...cs.td, textAlign: 'center', color: 'var(--ink-muted)', borderBottom: 'none' }}>Carregando...</td></tr>
-                  ) : displayedPecas.length === 0 ? (
+                  ) : displayedPecas.length === 0 && preCadastrados.length === 0 ? (
                     <tr><td colSpan={tableHeaders.length} style={{ ...cs.td, textAlign: 'center', color: 'var(--ink-muted)', padding: '40px 20px', borderBottom: 'none' }}>Nenhuma peca encontrada</td></tr>
-                  ) : displayedPecas.map((p: any, index: number) => {
+                  ) : [...preCadastrados.map((c: any) => (
+                    <tr key={`pre-${c.id}`} style={{ background: '#f5f3ff' }} title="Peça ainda no pré-cadastro: só consulta">
+                      {tableHeaders.map((h: any) => (
+                        <td key={h.colKey} style={{ ...cs.td, padding: denseTablePadding, fontSize: 11.5, textAlign: h.colKey === 'status' ? 'center' : undefined, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: h.colKey === 'descricao' || h.colKey === 'moto' ? 'normal' : 'nowrap' }}>
+                          {celulaPreCadastro(h.colKey, c)}
+                        </td>
+                      ))}
+                    </tr>
+                  )), ...displayedPecas.map((p: any, index: number) => {
                     const caixaAtual = displayCaixaLabel(p.localizacao);
                     const caixaAnterior = index > 0 ? displayCaixaLabel(displayedPecas[index - 1]?.localizacao) : null;
                     const showCaixaSeparator = shouldGroupByCaixa && caixaAtual !== caixaAnterior;
@@ -4131,7 +4180,7 @@ export default function EstoquePage() {
                         </tr>
                       </Fragment>
                     );
-                  })}
+                  })]}
                 </tbody>
               </table>
             </div>

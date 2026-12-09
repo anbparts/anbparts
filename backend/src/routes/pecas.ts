@@ -973,7 +973,47 @@ pecasRouter.get('/', async (req, res, next) => {
     const totalEtiquetas = etiquetas.reduce((sum, item) => sum + countDetranEtiquetas(item.detranEtiqueta), 0);
 
     const revisao = await idsEmRevisao((pecas as any[]).map((p) => p.id)).catch(() => new Set<number>());
-    res.json({ total, totalDisp, totalVend, totalEtiquetas, page: Number(page), per: Number(per), data: (pecas as any[]).map((p) => ({ ...p, emRevisao: revisao.has(p.id) })) });
+
+    // Pesquisando (SKU, texto, numero de peca ou etiqueta): aponta tambem o que ainda esta parado no pre-cadastro.
+    // Vai separado em `preCadastro` (so na 1a pagina): nao e' estoque, entao nao entra em totais, selecao nem Excel.
+    // Filtros que so existem em peca de estoque (venda, anuncio, revisao, foto, dimensoes, status Detran) escondem o pre-cadastro.
+    let preCadastro: any[] = [];
+    const numeroPecaBusca = String(numeroPeca || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    const pesquisando = Boolean(searchText || skuText || numeroPecaBusca || detranEtiquetaText);
+    const filtroSoDeEstoque = disponivel === 'false' || String(emRevisao || '') === 'true' || mercadoLivreLink === 'com'
+      || Boolean(dataVendaFrom || dataVendaTo || imagem || dimensoes || detranEtiqueta);
+    if (pesquisando && !filtroSoDeEstoque && Number(page) === 1) {
+      const condicoes: any[] = [{ status: 'pre_cadastro' }];
+      if (motoId) condicoes.push({ motoId: Number(motoId) });
+      if (marca) condicoes.push({ moto: { is: { marca: { contains: String(marca).trim(), mode: 'insensitive' } } } });
+      if (skuText) condicoes.push({ idPeca: { startsWith: skuText } });
+      if (searchText) condicoes.push({ OR: [{ idPeca: { contains: searchText, mode: 'insensitive' } }, { descricao: { contains: searchText, mode: 'insensitive' } }] });
+      if (detranEtiquetaText) condicoes.push({ detranEtiqueta: { contains: detranEtiquetaText } });
+      if (numeroPecaBusca) condicoes.push({ numeroPeca: { not: null } });
+      let linhas: any[] = await (prisma as any).cadastroPeca.findMany({
+        where: { AND: condicoes },
+        include: { moto: { select: { marca: true, modelo: true } } },
+        orderBy: { idPeca: 'asc' },
+        take: numeroPecaBusca ? 3000 : 200,
+      });
+      if (numeroPecaBusca) linhas = linhas.filter((c) => String(c.numeroPeca || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().includes(numeroPecaBusca));
+      if (caixasSelecionadas.length) {
+        const caixasNorm = new Set(caixasSelecionadas.map((item) => normalizeAsciiText(normalizePecaLocalizacao(item) || item)));
+        linhas = linhas.filter((c) => caixasNorm.has(normalizeAsciiText(normalizePecaLocalizacao(c.localizacao) || CAIXA_SEM_LOCALIZACAO)));
+      }
+      if (localizacao === 'com') linhas = linhas.filter((c) => String(c.localizacao || '').trim());
+      if (localizacao === 'sem') linhas = linhas.filter((c) => !String(c.localizacao || '').trim());
+      // SKU que ja virou peca de estoque nao e' repetido aqui
+      const jaNoEstoque = linhas.length ? await prisma.peca.findMany({ where: { idPeca: { in: linhas.map((c) => c.idPeca) } }, select: { idPeca: true } }) : [];
+      const emEstoque = new Set(jaNoEstoque.map((x) => x.idPeca));
+      preCadastro = linhas.filter((c) => !emEstoque.has(c.idPeca)).slice(0, 50).map((c) => ({
+        id: c.id, idPeca: c.idPeca, motoId: c.motoId, moto: c.moto, descricao: c.descricao, localizacao: c.localizacao,
+        cadastro: c.createdAt, precoML: Number(c.precoVenda) || 0, detranEtiqueta: c.detranEtiqueta, numeroPeca: c.numeroPeca,
+        estoque: c.estoque, sucata: Boolean(c.sucata), pecaRestrita: Boolean(c.pecaRestrita),
+      }));
+    }
+
+    res.json({ total, totalDisp, totalVend, totalEtiquetas, page: Number(page), per: Number(per), data: (pecas as any[]).map((p) => ({ ...p, emRevisao: revisao.has(p.id) })), preCadastro });
   } catch (e) { next(e); }
 });
 
