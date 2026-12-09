@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { API_BASE } from '@/lib/api-base';
 import { compressFotoCapaFile } from '@/lib/image-compression';
+import CategoriaPecaCampo from '@/components/CategoriaPecaCampo';
 
 // Popup "Detalhes da Peca" (abre ao clicar no SKU). Fica em arquivo proprio para ser usado tambem fora do Estoque
 // (ex.: Perguntas do Mercado Livre, em modo somente consulta: sem canEditarPeca nem canTrocarFotoCapa).
@@ -513,6 +514,8 @@ export default function PecaDetalheNovaModal({ open, peca, onClose, onSaved, can
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><div style={lab}>Título</div><div style={{ ...lab, color: tituloLen > 60 ? '#b91c1c' : 'var(--gray-400)' }}>{tituloLen}/60</div></div>
               <input style={inp} disabled={!editando} value={form.descricao ?? ''} onChange={(e) => setCampo('descricao', e.target.value)} />
             </div>
+
+            <CategoriaPecaCampo sku={peca.idPeca} descricao={String(form.descricao ?? '')} disabled={!editando} labelStyle={lab} />
 
             <div style={{ display: 'grid', gridTemplateColumns: isPhone ? '1fr' : '1fr 1fr', gap: 10 }}>
               <div>

@@ -30,7 +30,7 @@ const corMarkup = (m: number | null) => (m == null ? '#64748b' : m >= 2 ? '#1580
 const ZONAS: { re: RegExp; x: number; y: number }[] = [
   { re: /farol|lanterna|iluminacao|seta|pisca/, x: 365, y: 88 },
   { re: /eletric|bateria|chicote|painel|ignicao|cdi|regulador|retificador|sensor|modulo|partida|rele|fusivel/, x: 150, y: 132 },
-  { re: /escape|silencioso|ponteira|catalisador/, x: 110, y: 222 },
+  { re: /escap|silencioso|ponteira|catalisador/, x: 110, y: 222 },
   { re: /dianteira|bengala|garfo|mesa|coluna de direcao|direcao/, x: 352, y: 150 },
   { re: /amortecedor|traseira|balanca|suspens/, x: 125, y: 165 },
   { re: /freio|disco|pinca|pastilha/, x: 378, y: 205 },
@@ -41,7 +41,8 @@ const ZONAS: { re: RegExp; x: number; y: number }[] = [
   { re: /carenagem|plastico|paralama|capa|lateral|tampa|rabeta|bolha|para-brisa/, x: 300, y: 125 },
   { re: /motor|cilindro|cabecote|carter|virabrequim|pistao|cambio|embreagem|bloco|vela|junta/, x: 240, y: 165 },
   { re: /transmissao|corrente|coroa|pinhao|relacao|kit/, x: 150, y: 205 },
-  { re: /quadro|chassi|estrutura|suporte|pedal|descanso|pedaleira|protetor|cavalete/, x: 215, y: 140 },
+  { re: /quadro|chassi|estrutura|suporte|pedal|descanso|pedaleira|protetor|cavalete|carroceria/, x: 215, y: 140 },
+  { re: /parafuso|abracadeira|fixacao/, x: 200, y: 188 },
 ];
 const semAcento = (s: string) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 function ancora(nome: string, repetidas: number) {
@@ -88,7 +89,7 @@ export default function MarkupTab({ padding }: { padding: number }) {
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
   const [base, setBase] = useState<Base>('total');
-  const [metrica, setMetrica] = useState<Metrica>('bruto');
+  const metrica: Metrica = 'bruto'; // o filtro Preço ML / Líquido foi removido: o relatório sempre usa o Preço ML
   const [visao, setVisao] = useState<Visao>('comparar');
   const [segSel, setSegSel] = useState('');
 
@@ -245,7 +246,6 @@ export default function MarkupTab({ padding }: { padding: number }) {
           </div>
         )}
         <div><label style={rotulo}>Peças</label><Segmentado valor={base} onChange={setBase} opcoes={[{ id: 'vendidas', label: 'Vendidas' }, { id: 'estoque', label: 'Em estoque' }, { id: 'total', label: 'Total' }]} /></div>
-        <div><label style={rotulo}>Valor</label><Segmentado valor={metrica} onChange={setMetrica} opcoes={[{ id: 'bruto', label: 'Preço ML' }, { id: 'liq', label: 'Líquido' }]} /></div>
         <div><label style={rotulo}>Visão</label><Segmentado valor={visao} onChange={setVisao} opcoes={[{ id: 'mapa', label: 'Mapa da moto' }, { id: 'ranking', label: 'Ranking' }, { id: 'comparar', label: 'Comparar motos' }]} /></div>
       </div>
 
@@ -300,7 +300,7 @@ export default function MarkupTab({ padding }: { padding: number }) {
             <div style={{ ...card, fontSize: 13, color: 'var(--gray-500)' }}>Nenhuma peça nessa seleção.</div>
           ) : visao === 'mapa' && !isPhone ? (
             <div style={{ ...card, padding: 8, background: '#f8fafc' }}>
-              <svg viewBox={`0 0 ${LARG} ${mapa.altura}`} width="100%" style={{ display: 'block' }} role="img" aria-label="Moto genérica com os segmentos">
+              <svg viewBox={`0 0 ${LARG} ${mapa.altura}`} width="100%" style={{ display: 'block', maxWidth: 900, margin: '0 auto' }} role="img" aria-label="Moto genérica com os segmentos">
                 <defs>
                   <marker id="ponta" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" /></marker>
                 </defs>

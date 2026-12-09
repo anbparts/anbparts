@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { sugerirCategoriasSemIA } from '../lib/sugestaoCategoria';
+import { fonteCategorias, linhasCategoriaPropria } from '../lib/categoriasPeca';
 
 export const curvaAbcRouter = Router();
 
@@ -12,10 +13,12 @@ type ModoAbc = 'todas' | 'principal' | 'especifica';
 type Contexto = { mapa: Map<string, string>; modo: ModoAbc; parentByNome: Map<string, string> };
 
 // Carrega mapa de unificação, modo de contagem e a hierarquia (nome→nome do pai) da Nuvemshop.
+// Com as categorias de peca da ANB (fonte 'propria') cada SKU tem 1 categoria so: nao ha unificacao nem modo de contagem.
 export async function carregarUnificacao(): Promise<Contexto> {
   const mapa = new Map<string, string>();
   const parentByNome = new Map<string, string>();
   let modo: ModoAbc = 'todas';
+  if ((await fonteCategorias()) === 'propria') return { mapa, modo, parentByNome };
   try {
     const rows = await prisma.$queryRaw<{ origem: string; destino: string }[]>`
       SELECT "origem", "destino" FROM "CategoriaUnificacao"
@@ -113,6 +116,15 @@ export function categoriasEfetivas(rawNomes: string[] | undefined, ctx: Contexto
   return out; // 'todas'
 }
 
+// Linhas sku/categoria que alimentam os relatorios: as categorias de peca da ANB (padrao) ou as da Nuvemshop (jeito antigo),
+// conforme a chave em Curva ABC > Categorias de Peça. Pode lancar erro se a tabela da Nuvemshop nao existir (quem chama trata).
+async function linhasCategoria(): Promise<{ sku: string; nome: string; atualizadoEm: Date }[]> {
+  if ((await fonteCategorias()) === 'propria') return linhasCategoriaPropria();
+  return prisma.$queryRaw<{ sku: string; nome: string; atualizadoEm: Date }[]>`
+    SELECT "sku", "nome", "atualizadoEm" FROM "SkuCategoria" ORDER BY "id" ASC
+  `;
+}
+
 // Carrega, pra TODOS os SKUs com categoria na Nuvemshop/manual, as categorias efetivas ja
 // aplicando modo (todas/principal/especifica) + unificacao configurados na Curva ABC. Reusado
 // fora deste arquivo (ex.: Faturamento Geral) pra que qualquer drill-down "por categoria"
@@ -121,9 +133,7 @@ export async function carregarCategoriasEfetivasPorSku(): Promise<Map<string, st
   const ctx = await carregarUnificacao();
   let catRows: { sku: string; nome: string }[] = [];
   try {
-    catRows = await prisma.$queryRaw<{ sku: string; nome: string }[]>`
-      SELECT "sku", "nome" FROM "SkuCategoria" ORDER BY "id" ASC
-    `;
+    catRows = await linhasCategoria();
   } catch {
     return new Map();
   }
@@ -159,9 +169,7 @@ curvaAbcRouter.get('/relatorio', async (req, res, next) => {
     // ORDER BY id: preserva a ordem de cadastro — no modo 'principal' vale a 1ª categoria do SKU.
     let catRows: { sku: string; nome: string; atualizadoEm: Date }[] = [];
     try {
-      catRows = await prisma.$queryRaw<{ sku: string; nome: string; atualizadoEm: Date }[]>`
-        SELECT "sku", "nome", "atualizadoEm" FROM "SkuCategoria" ORDER BY "id" ASC
-      `;
+      catRows = await linhasCategoria();
     } catch {
       return res.json({ ok: true, semTabela: true, categorias: [], totais: null, atualizadoEm: null });
     }
@@ -600,9 +608,7 @@ curvaAbcRouter.get('/categoria-detalhe', async (req, res, next) => {
 
     let catRows: { sku: string; nome: string }[] = [];
     try {
-      catRows = await prisma.$queryRaw<{ sku: string; nome: string }[]>`
-        SELECT "sku", "nome" FROM "SkuCategoria" ORDER BY "id" ASC
-      `;
+      catRows = await linhasCategoria();
     } catch { catRows = []; }
 
     const rawPorSku = new Map<string, string[]>();

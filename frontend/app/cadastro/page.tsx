@@ -9,6 +9,7 @@ import ModalImpressaoA4 from '@/app/components/ModalImpressaoA4';
 import { compressFotoCapaFile } from '@/lib/image-compression';
 import { canProcessAction } from '@/lib/permissions';
 import TabsBar from '@/components/ui/TabsBar';
+import CategoriaPecaCampo from '@/components/CategoriaPecaCampo';
 import { usePersistentTab } from '@/lib/use-persistent-tab';
 
 const API = API_BASE;
@@ -838,6 +839,7 @@ export default function CadastroPage() {
 
   const [modal, setModal] = useState(false);
   const [editItem, setEditItem] = useState<CadastroPeca | null>(null);
+  const categoriaPecaManualRef = useRef<number | null>(null); // categoria (Curva ABC) escolhida a mao num pre-cadastro novo; grava depois de salvar
   const [modalConfig, setModalConfig] = useState(false);
   const [configMotoIdDefault, setConfigMotoIdDefault] = useState<string>('');
   const [configMotoIdDraft, setConfigMotoIdDraft] = useState('');
@@ -1763,7 +1765,7 @@ export default function CadastroPage() {
     const form0 = { ...EMPTY_FORM, motoId };
     setForm(form0); setEditItem(null); setCategorias([]); setEtiquetas(['']); setTiposEtiqueta({}); setFotoPreviewOpen(false);
     if (motoId) await carregarProximoId(motoId, form0);
-    setModal(true);
+    categoriaPecaManualRef.current = null; setModal(true);
   }
 
   function openConfig() {
@@ -1819,7 +1821,7 @@ export default function CadastroPage() {
         })
         .catch(() => {});
     }
-    setCategorias([]); setFotoPreviewOpen(false); setModal(true);
+    setCategorias([]); setFotoPreviewOpen(false); categoriaPecaManualRef.current = null; setModal(true);
   }
 
   async function carregarProximoId(motoId: string, formAtual?: any) {
@@ -1992,6 +1994,11 @@ export default function CadastroPage() {
       const d = await resp.json();
       if (!resp.ok) throw new Error(d.error || 'Erro ao salvar');
       if (d._blingErro) alert(`Salvo no ANB, mas erro no Bling:\n${d._blingErro}`);
+      if (!editItem && categoriaPecaManualRef.current) {
+        // categoria de peca (Curva ABC) escolhida a mao no pre-cadastro novo; se nao escolheu, o sistema classifica sozinho pela descricao
+        await fetch(`${API}/categorias-peca/sku/${encodeURIComponent(String(form.idPeca || '').trim())}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ categoriaId: categoriaPecaManualRef.current }) }).catch(() => {});
+      }
+      categoriaPecaManualRef.current = null;
       setModal(false);
       await loadCadastros();
     } catch (e: any) { alert(e.message || 'Erro ao salvar'); }
@@ -4608,6 +4615,14 @@ No marketplace: ${data.marketplace_acao}.` : ''}${Array.isArray(data.removidoNoB
                     </button>
                   </div>
                 </div>
+
+                <CategoriaPecaCampo
+                  key={editItem ? `cat-${editItem.id}` : 'cat-novo'}
+                  sku={editItem ? form.idPeca : undefined}
+                  descricao={form.descricao}
+                  labelStyle={s.label}
+                  onManual={(id) => { categoriaPecaManualRef.current = id; }}
+                />
 
                 <div style={{ display: 'grid', gridTemplateColumns: isPhone ? '1fr' : '1fr 1fr', gap: 10 }}>
                   <div><label style={s.label}>Preço de Venda (R$) *</label><input style={s.input} type="number" min="0" step="0.01" value={form.precoVenda} onChange={(e) => setForm((p: any) => ({ ...p, precoVenda: e.target.value }))} placeholder="0.00" /></div>

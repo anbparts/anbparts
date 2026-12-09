@@ -6,6 +6,7 @@ import { useAuth } from '@/lib/auth';
 import { canProcessAction } from '@/lib/permissions';
 import TabsBar from '@/components/ui/TabsBar';
 import { usePersistentTab } from '@/lib/use-persistent-tab';
+import CategoriasPecaTab from './CategoriasPecaTab';
 
 const API = API_BASE;
 
@@ -64,7 +65,13 @@ const COR_CONFIANCA: Record<string, { bg: string; cor: string; rotulo: string }>
 export default function CurvaAbcPage() {
   const { user } = useAuth();
   const podeSugerirIA = canProcessAction(user as any, 'curva_abc', 'sugerir_ia');
-  const [aba, setAba] = usePersistentTab<'relatorio' | 'manual' | 'conf'>('aba', 'relatorio', ['relatorio', 'manual', 'conf']);
+  const [aba, setAba] = usePersistentTab<'relatorio' | 'categorias' | 'manual' | 'conf'>('aba', 'relatorio', ['relatorio', 'categorias', 'manual', 'conf']);
+  // Fonte das categorias dos relatorios: 'propria' (11 categorias de peca, 1 por SKU) ou 'nuvemshop' (antigo, com unificacao e modo de contagem).
+  const [fonteCat, setFonteCat] = useState<'propria' | 'nuvemshop' | null>(null);
+  useEffect(() => {
+    fetch(`${API}/categorias-peca/config`, { credentials: 'include' }).then((r) => r.json()).then((d) => setFonteCat(d?.fonte === 'nuvemshop' ? 'nuvemshop' : 'propria')).catch(() => setFonteCat('nuvemshop'));
+  }, []);
+  useEffect(() => { if (fonteCat === 'propria' && (aba === 'manual' || aba === 'conf')) setAba('relatorio'); }, [fonteCat, aba]); // eslint-disable-line react-hooks/exhaustive-deps
   const [loading, setLoading] = useState(true);
   const [rel, setRel] = useState<Relatorio | null>(null);
   const [motos, setMotos] = useState<any[]>([]);
@@ -537,7 +544,7 @@ export default function CurvaAbcPage() {
         <div>
           <div style={{ fontSize: 17, fontWeight: 600, color: 'var(--gray-800)' }}>Curva ABC</div>
           <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 2 }}>
-            {aba === 'relatorio' ? 'Giro e receita por categoria de peça' : aba === 'manual' ? 'Atribua categorias a peças que não vieram da Nuvemshop (vendidas antigas)' : 'Agrupe categorias parecidas e defina como contar peças com várias categorias'}
+            {aba === 'relatorio' ? 'Giro e receita por categoria de peça' : aba === 'categorias' ? 'Cadastro das categorias de peça e classificação dos SKUs' : aba === 'manual' ? 'Atribua categorias a peças que não vieram da Nuvemshop (vendidas antigas)' : 'Agrupe categorias parecidas e defina como contar peças com várias categorias'}
             {aba === 'relatorio' && atualizadoEm ? ` · categorias atualizadas em ${atualizadoEm.toLocaleDateString('pt-BR')} às ${atualizadoEm.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}
           </div>
         </div>
@@ -556,12 +563,14 @@ export default function CurvaAbcPage() {
       </div>
 
       <TabsBar
-        tabs={[{ id: 'relatorio', label: 'Relatório' }, { id: 'manual', label: 'Categorização manual' }, { id: 'conf', label: 'Conf. Categorias' }]}
+        tabs={[{ id: 'relatorio', label: 'Relatório' }, { id: 'categorias', label: 'Categorias de Peça' }, ...(fonteCat === 'nuvemshop' ? [{ id: 'manual', label: 'Categorização manual' }, { id: 'conf', label: 'Conf. Categorias' }] : [])]}
         active={aba}
         onChange={(k) => { setAba(k as any); if (k === 'conf' && !confBuscou) carregarConf(); }}
       />
 
       <div style={{ padding: '20px 28px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {aba === 'categorias' && <CategoriasPecaTab />}
+
         {aba === 'relatorio' && <>
         {/* Filtros */}
         <div style={{ ...s.card, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
@@ -608,12 +617,12 @@ export default function CurvaAbcPage() {
                 {si.sku} — {si.descricao || 'peça'}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, fontSize: 12.5 }}>
-                <div>
+                {fonteCat === 'nuvemshop' && <div>
                   <span style={{ color: 'var(--gray-500)' }}>Categorias no Nuvemshop/manual: </span>
                   <b>{si.categoriasNuvemshop.length ? si.categoriasNuvemshop.join(' · ') : 'nenhuma'}</b>
-                </div>
+                </div>}
                 <div>
-                  <span style={{ color: 'var(--gray-500)' }}>Conta em ({(rel as any)?.modo === 'especifica' ? 'mais específica' : (rel as any)?.modo === 'principal' ? 'principal' : 'todas'}): </span>
+                  <span style={{ color: 'var(--gray-500)' }}>{fonteCat === 'nuvemshop' ? `Conta em (${(rel as any)?.modo === 'especifica' ? 'mais específica' : (rel as any)?.modo === 'principal' ? 'principal' : 'todas'}): ` : 'Categoria de peça: '}</span>
                   <b style={{ color: si.emVariasCategorias ? '#c2410c' : '#15803d' }}>{si.contaEm.join(' · ')}</b>
                   {si.emVariasCategorias
                     ? <span style={{ color: '#c2410c' }}> — está em {si.contaEm.length} categorias</span>
@@ -744,7 +753,7 @@ export default function CurvaAbcPage() {
               </div>
               <div style={{ padding: '10px 14px', fontSize: 11.5, color: 'var(--gray-400)', borderTop: '1px solid var(--border)' }}>
                 Classe pela participação acumulada em {criterio === 'receita' ? 'receita' : 'quantidade vendida'}: A até 80% · B até 95% · C restante.
-                SKU com mais de uma categoria {(rel as any)?.modo === 'principal' ? 'conta só na principal (1ª categoria)' : (rel as any)?.modo === 'especifica' ? 'conta só na mais específica (subcategoria ganha do pai)' : 'conta em todas'} — os totais do topo usam peças únicas. Clique numa categoria para ver os SKUs e vendas.
+                {fonteCat === 'nuvemshop' ? 'SKU com mais de uma categoria ' : 'Cada SKU conta em uma única categoria de peça. '}{fonteCat !== 'nuvemshop' ? null : (rel as any)?.modo === 'principal' ? 'conta só na principal (1ª categoria)' : (rel as any)?.modo === 'especifica' ? 'conta só na mais específica (subcategoria ganha do pai)' : 'conta em todas'}{fonteCat === 'nuvemshop' ? ' — os totais do topo usam peças únicas.' : ' Os totais do topo usam peças únicas.'} Clique numa categoria para ver os SKUs e vendas.
               </div>
             </div>
           </>

@@ -1,6 +1,7 @@
 'use client';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import EtiquetaCartelaModal from './EtiquetaCartelaModal';
+import CategoriaPecaCampo from '@/components/CategoriaPecaCampo';
 import PecaDetalheNovaModal, { MotivoPrecoModal } from './PecaDetalheNovaModal';
 import { api } from '@/lib/api';
 import { API_BASE } from '@/lib/api-base';
@@ -118,14 +119,15 @@ type CaixaFilterOption = {
   totalPreCadastro?: number;
 };
 
-const COL_ALL = ['motoId','idPeca','moto','descricao','localizacao','cadastro','precoML','valorLiq','valorFrete','valorTaxas','dataVenda','blingPedidoNum','detranEtiqueta','detranStatus','status'] as const;
+const COL_ALL = ['motoId','idPeca','moto','descricao','categoria','localizacao','cadastro','precoML','valorLiq','valorFrete','valorTaxas','dataVenda','blingPedidoNum','detranEtiqueta','detranStatus','status'] as const;
 type ColKey = typeof COL_ALL[number];
-const COL_DEFAULT: ColKey[] = ['motoId','idPeca','moto','descricao','cadastro','precoML','valorLiq','valorFrete','valorTaxas','dataVenda','blingPedidoNum','detranStatus','status'];
+const COL_DEFAULT: ColKey[] = ['motoId','idPeca','moto','descricao','categoria','cadastro','precoML','valorLiq','valorFrete','valorTaxas','dataVenda','blingPedidoNum','detranStatus','status'];
 const COL_LABELS: Record<ColKey, string> = {
   motoId: 'ID Moto',
   idPeca: 'ID Peca',
   moto: 'Moto',
   descricao: 'Descricao',
+  categoria: 'Categoria',
   localizacao: 'Localizacao',
   cadastro: 'Cadastro',
   precoML: 'Preco ML',
@@ -1398,6 +1400,7 @@ function PecaDetalheModal({ open, peca, onClose, onSaved, canEditarPeca = false,
               <Field label="Profundidade (cm)" value={form.profundidade !== '' ? Number(form.profundidade) : null} />
               <Field label="Localização"       value={form.localizacao} />
               <Field label="Armazenagem"       value={armazenagem.loading ? 'Consultando...' : (armazenagem.endereco || 'Nao configurada')} mono />
+              <div style={{ gridColumn: '1 / -1' }}><CategoriaPecaCampo sku={peca.idPeca} descricao={peca.descricao} disabled labelStyle={{ fontSize: 10, fontWeight: 600, color: 'var(--ink-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 4, display: 'block' }} /></div>
               <div style={{ gridColumn: '1 / -1' }}>
                 <div style={{ background: 'var(--gray-50)', border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px' }}>
                   <button
@@ -1539,6 +1542,9 @@ function PecaDetalheModal({ open, peca, onClose, onSaved, canEditarPeca = false,
               <div style={{ gridColumn: '1 / -1' }}>
                 <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4 }}>Número do Motor</div>
                 <input style={inp} value={form.numeroMotor || ''} onChange={(e) => setForm((p: any) => ({ ...p, numeroMotor: e.target.value }))} placeholder="Ex: RC91E0P000245" />
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <CategoriaPecaCampo sku={peca.idPeca} descricao={peca.descricao} labelStyle={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 4, display: 'block' }} />
               </div>
               <div style={{ gridColumn: '1 / -1', fontSize: 11, color: '#2563eb', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 6, padding: '6px 10px' }}>
                 💡 Ao salvar, os dados serão atualizados no ANB e enviados ao Bling automaticamente.
@@ -1966,6 +1972,11 @@ function PecaModal({ open, onClose, onSave, onCancelSale, onMarkPrejuizo, onOpen
                   placeholder="Sem etiqueta sincronizada"
                 />
               </div>
+            </div>
+          )}
+          {peca && (
+            <div style={{ marginBottom: 14 }}>
+              <CategoriaPecaCampo sku={peca.idPeca} descricao={String(form.descricao || '')} labelStyle={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-soft)' }} />
             </div>
           )}
           {modalIsTabletLandscape ? (
@@ -2537,6 +2548,8 @@ export default function EstoquePage() {
   const [data, setData] = useState<any>({ total: 0, totalDisp: 0, totalVend: 0, totalEtiquetas: 0, data: [] });
   const [exportando, setExportando] = useState(false);
   const [motos, setMotos] = useState<any[]>([]);
+  // Categorias de peca (Curva ABC): nome por SKU base, pra coluna "Categoria" e pro Excel. Recarrega quando fecha uma tela de edicao.
+  const [catPeca, setCatPeca] = useState<{ nomes: Record<string, string>; porSku: Record<string, number> }>({ nomes: {}, porSku: {} });
   const [prefixosMoto, setPrefixosMoto] = useState<Array<{ prefixo: string; motoId: number }>>([]);
   const [caixaOptions, setCaixaOptions] = useState<CaixaFilterOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -3167,6 +3180,18 @@ export default function EstoquePage() {
     filters.dataVendaFrom ||
     filters.dataVendaTo
   );
+  const nomeCategoriaPeca = (idPeca: any) => catPeca.nomes[String(catPeca.porSku[String(idPeca || '').replace(/-\d+$/, '').toUpperCase().trim()] || '')] || '';
+  async function carregarCatPeca() {
+    try {
+      const d = await fetch(`${API_BASE}/categorias-peca/mapa`, { credentials: 'include' }).then((r) => r.json());
+      if (!d?.ok) return;
+      const nomes: Record<string, string> = {};
+      (d.categorias || []).forEach((c: any) => { nomes[String(c.id)] = String(c.nome); });
+      setCatPeca({ nomes, porSku: d.porSku || {} });
+    } catch { /* coluna fica em branco */ }
+  }
+  useEffect(() => { carregarCatPeca(); }, [detalheNovaPeca === null, detalhePeca === null, modal]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function exportarExcel() {
     setExportando(true);
     try {
@@ -3180,6 +3205,7 @@ export default function EstoquePage() {
         'Descricao': p.descricao,
         'Moto': p.moto ? `${p.moto.marca} ${p.moto.modelo}` : '',
         'Status': p.emPrejuizo ? 'Prejuizo' : p.emRevisao ? 'Em Revisao' : p.etiquetaPendente ? 'Pendente etiqueta' : p.disponivel ? 'Em estoque' : 'Vendida',
+        'Categoria': nomeCategoriaPeca(p.idPeca),
         'Localizacao': p.localizacao || '',
         'Numero de Peca': p.numeroPeca || '',
         'Preco ML': Number(p.precoML) || 0,
@@ -3486,6 +3512,7 @@ export default function EstoquePage() {
     { label: 'ID Peca', sort: 'idPeca', width: 88, colKey: 'idPeca' },
     { label: 'Moto', sort: 'moto', width: isTabletLandscape ? 124 : 138, colKey: 'moto' },
     { label: 'Descricao', sort: 'descricao', width: isTabletLandscape ? '18%' : '21%', colKey: 'descricao' },
+    { label: 'Categoria', sort: null, width: 104, colKey: 'categoria' },
     { label: 'Local', sort: 'localizacao', width: 90, colKey: 'localizacao' },
     { label: isTabletLandscape ? 'Cad.' : 'Cadastro', sort: 'cadastro', width: isTabletLandscape ? 68 : 72, colKey: 'cadastro' },
     { label: 'Preco ML', sort: 'precoML', width: 90, colKey: 'precoML' },
@@ -4061,7 +4088,8 @@ export default function EstoquePage() {
                               </div>
                             ) : null}
                           </td>}
-                          {colsVisiveis.includes('localizacao') && <td style={{ ...cs.td, padding: denseTablePadding, fontFamily: 'Geist Mono, monospace', fontSize: 11, color: 'var(--ink-muted)', whiteSpace: 'nowrap' }}>{p.localizacao || '-'}</td>}
+                          {colsVisiveis.includes('categoria') && <td style={{ ...cs.td, padding: denseTablePadding, fontSize: 11.5, color: 'var(--ink-soft)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{nomeCategoriaPeca(p.idPeca) || '—'}</td>}
+          {colsVisiveis.includes('localizacao') && <td style={{ ...cs.td, padding: denseTablePadding, fontFamily: 'Geist Mono, monospace', fontSize: 11, color: 'var(--ink-muted)', whiteSpace: 'nowrap' }}>{p.localizacao || '-'}</td>}
                           {colsVisiveis.includes('cadastro') && <td style={{ ...cs.td, padding: denseTablePadding, fontFamily: 'Geist Mono, monospace', fontSize: 11, color: 'var(--ink-muted)', whiteSpace: 'nowrap' }}>{formatCompactDate(p.cadastro)}</td>}
                           {colsVisiveis.includes('precoML') && <td style={{ ...cs.td, padding: denseTablePadding, fontFamily: 'Geist Mono, monospace', fontSize: 11.5, whiteSpace: 'nowrap' }}>{fmt(Number(p.precoML))}</td>}
                           {colsVisiveis.includes('valorLiq') && <td style={{ ...cs.td, padding: denseTablePadding, fontFamily: 'Geist Mono, monospace', fontSize: 11.5, color: 'var(--ink-muted)', whiteSpace: 'nowrap' }}>{fmt(Number(p.valorLiq))}</td>}
