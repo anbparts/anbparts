@@ -1,5 +1,5 @@
 // Desenho (PDF 100x150 mm) da etiqueta de pedido manual: pagina 1 = enderecamento (postagem nos Correios),
-// pagina 2 = DANFE simplificada no modelo do Mercado Livre (sem os produtos). So desenha: os dados vem de etiqueta-manual.ts.
+// pagina 2 = DANFE simplificada no modelo do Melhor Envio (sem os produtos). So desenha: os dados vem de etiqueta-manual.ts.
 import PDFDocument from 'pdfkit';
 const bwipjs: any = require('bwip-js');
 
@@ -14,7 +14,7 @@ const FORTE = 'Helvetica-Bold';
 export type Endereco = { nome: string; logradouro: string; numero: string; complemento: string; bairro: string; cidade: string; uf: string; cep: string };
 export type DadosNota = {
   numero: string; serie: string; emissao: string; chave: string; protocolo: string; protocoloData: string;
-  emitNome: string; emitCnpj: string; emitIe: string; emitUf: string; destNome: string; destUf: string;
+  emitNome: string; emitCnpj: string; emitIe: string; emitUf: string; destNome: string; destUf: string; destDoc: string; destIe: string; destEndereco: string[]; valor: number | null; operacao: string;
 };
 export type DadosEtiquetaManual = {
   pedidoNum: string;
@@ -94,38 +94,74 @@ function paginaEndereco(doc: any, d: DadosEtiquetaManual) {
   for (const l of d.remetente.linhas.filter(Boolean)) r = escrever(doc, l, x, r, { tam: 8.5, largura }) + MM(0.6);
 }
 
+const formatarDoc = (v: string) => {
+  const d = String(v || '').replace(/\D/g, '');
+  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+  return String(v || '');
+};
+
+// "ROTULO: valor" com o rotulo em negrito; devolve o y abaixo
+function rotulado(doc: any, rotulo: string, valor: string, x: number, y: number, largura: number) {
+  doc.fillColor('#000').font(FORTE).fontSize(8.5).text(`${rotulo}: `, x, y, { width: largura, continued: true, lineGap: 1 });
+  doc.font(NORMAL).text(valor || '-', { lineGap: 1 });
+  return doc.y;
+}
+
+const vertical = (doc: any, x: number, y1: number, y2: number) => doc.moveTo(x, y1).lineTo(x, y2).lineWidth(0.8).stroke('#000');
+
 function paginaDanfe(doc: any, n: DadosNota) {
   moldura(doc);
   const x = M + MM(2.5);
+  const largura = LARG - MM(5);
+  const centro = { largura, alinhar: 'center' };
+  const Y = (mm: number) => M + MM(mm);
 
-  // caixa Saida / numero / emissao
-  doc.rect(x, M + MM(2.5), MM(31), MM(15)).lineWidth(0.6).stroke('#000');
-  escrever(doc, '1 - Saída', x + MM(2), M + MM(4.5), { tam: 8, largura: MM(28) });
-  escrever(doc, `Número ${n.numero}/Série ${n.serie}`, x + MM(2), M + MM(8.5), { tam: 8, forte: true, largura: MM(28) });
-  escrever(doc, `Emissão ${n.emissao}`, x + MM(2), M + MM(12.5), { tam: 8, largura: MM(28) });
+  escrever(doc, 'DANFE SIMPLIFICADO - ETIQUETA', x, Y(3.8), { tam: 12.5, forte: true, ...centro });
+  linha(doc, Y(12));
 
-  const xd = M + MM(35);
-  const ld = LARG - MM(36);
-  escrever(doc, 'Chave de acesso', xd, M + MM(3), { tam: 11, forte: true, largura: ld, alinhar: 'center' });
-  escrever(doc, n.chave, xd, M + MM(8), { tam: 6.1, largura: ld, alinhar: 'center' });
-  escrever(doc, 'Protocolo de Autorização de uso', xd, M + MM(11.5), { tam: 9, forte: true, largura: ld, alinhar: 'center' });
-  escrever(doc, `${n.protocolo} ${n.protocoloData}`.trim() || '-', xd, M + MM(16), { tam: 8, largura: ld, alinhar: 'center' });
+  escrever(doc, 'CHAVE DE ACESSO', x, Y(14), { tam: 9.5, forte: true, largura });
+  codigoDeBarras(doc, n.chave, Y(20), MM(18), LARG - MM(8));
+  escrever(doc, n.chave, x, Y(39.5), { tam: 8.5, ...centro });
+  linha(doc, Y(45));
 
-  codigoDeBarras(doc, n.chave, M + MM(23), MM(21), LARG - MM(8));
-  escrever(doc, n.chave, x, M + MM(45.5), { tam: 8, alinhar: 'center', largura: LARG - MM(5) });
-  linha(doc, M + MM(50));
+  escrever(doc, 'PROTOCOLO DE AUTORIZAÇÃO DE USO', x, Y(47.5), { tam: 10, forte: true, ...centro });
+  escrever(doc, `${n.protocolo} ${n.protocoloData.slice(0, 16)}`.trim() || '-', x, Y(52.5), { tam: 9, ...centro });
+  linha(doc, Y(58));
 
-  let y = M + MM(53);
-  y = escrever(doc, `Remetente: ${n.emitNome}`, x, y, { tam: 9.5, forte: true }) + MM(2);
-  escrever(doc, `CNPJ: ${n.emitCnpj}`, x, y, { tam: 6.5, forte: true, largura: MM(30) });
-  escrever(doc, `INSCRIÇÃO ESTADUAL: ${n.emitIe}`, x + MM(31), y, { tam: 6.5, forte: true, largura: MM(48) });
-  y = escrever(doc, `UF: ${n.emitUf}`, x + MM(80), y, { tam: 7, forte: true, largura: MM(12) }) + MM(4);
-  y = escrever(doc, `DESTINATÁRIO: ${n.destNome}`, x, y, { tam: 9.5, forte: true }) + MM(1.5);
-  y = escrever(doc, `UF: ${n.destUf}`, x + MM(80), y, { tam: 7, forte: true, largura: MM(12) }) + MM(1);
-  escrever(doc, 'DANFE SIMPLIFICADO', x, y, { tam: 9.5, forte: true });
+  // emitente
+  let y = rotulado(doc, 'NOME/RAZÃO SOCIAL', n.emitNome, x, Y(60.5), largura) + MM(1.5);
+  rotulado(doc, 'CNPJ/CPF', formatarDoc(n.emitCnpj), x, y, MM(55));
+  y = rotulado(doc, 'UF', n.emitUf, x + MM(62), y, MM(25)) + MM(1.5);
+  rotulado(doc, 'IE', n.emitIe, x, y, largura);
+  linha(doc, Y(78));
 
-  linha(doc, M + MM(110));
-  escrever(doc, 'DADOS ADICIONAIS', x, M + MM(113), { tam: 9.5, forte: true });
+  // serie/numero | emissao | operacao
+  vertical(doc, Y(0) + MM(30), Y(78), Y(95));
+  vertical(doc, Y(0) + MM(61), Y(78), Y(95));
+  rotulado(doc, 'SÉRIE', n.serie, x, Y(81), MM(26));
+  rotulado(doc, 'Nº', n.numero, x, Y(87.5), MM(26));
+  escrever(doc, 'EMISSÃO', M + MM(30), Y(81), { tam: 8.5, forte: true, largura: MM(31), alinhar: 'center' });
+  escrever(doc, n.emissao, M + MM(30), Y(87.5), { tam: 9, largura: MM(31), alinhar: 'center' });
+  escrever(doc, 'OPERAÇÃO', M + MM(61), Y(81), { tam: 8.5, forte: true, largura: MM(31), alinhar: 'center' });
+  escrever(doc, '0 - ENTRADA\n1 - SAÍDA', M + MM(63.5), Y(86), { tam: 8, largura: MM(19) });
+  doc.rect(M + MM(81.5), Y(85.5), MM(8), MM(7.5)).lineWidth(0.8).stroke('#000');
+  escrever(doc, n.operacao || '1', M + MM(81.5), Y(87.3), { tam: 11, largura: MM(8), alinhar: 'center' });
+  linha(doc, Y(95));
+
+  // destinatario
+  escrever(doc, 'DESTINATÁRIO', x, Y(97.5), { tam: 9.5, forte: true, ...centro });
+  linha(doc, Y(103));
+  let d = rotulado(doc, 'NOME/RAZÃO SOCIAL', n.destNome, x, Y(105.5), largura) + MM(1.2);
+  rotulado(doc, 'CNPJ/CPF', formatarDoc(n.destDoc), x, d, MM(55));
+  d = rotulado(doc, 'IE', n.destIe || 'N/I', x + MM(62), d, MM(27)) + MM(1.2);
+  d = rotulado(doc, 'ENDEREÇO', n.destEndereco.filter(Boolean).join('\n'), x, d, largura) + MM(1.2);
+  rotulado(doc, 'UF', n.destUf, x, d, largura);
+
+  linha(doc, Y(132));
+  escrever(doc, 'VALOR TOTAL DA NOTA FISCAL:', x, Y(135.5), { tam: 9, forte: true, largura });
+  const valor = n.valor == null ? '-' : n.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  escrever(doc, valor, x, Y(135.3), { tam: 10, largura, alinhar: 'right' });
 }
 
 export function gerarPdfEtiquetaManual(d: DadosEtiquetaManual): Promise<Buffer> {

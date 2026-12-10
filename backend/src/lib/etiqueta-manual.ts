@@ -22,6 +22,11 @@ const enderecoXml = (nome: string, x: string): Endereco => ({
   cidade: campo(x, 'xMun'), uf: campo(x, 'UF'), cep: campo(x, 'CEP'),
 });
 
+const linhasEnderecoDest = (e: Endereco) => [
+  [[e.logradouro, e.numero].filter(Boolean).join(', '), e.complemento, e.bairro].filter(Boolean).join(' - '),
+  [e.cep ? formatarCep(e.cep) : '', e.cidade].filter(Boolean).join(' - '),
+];
+
 // Nota fiscal do pedido: so vale autorizada (com protocolo no XML, ou situacao Autorizada/DANFE emitida no Bling).
 async function lerNota(blingReq: (p: string) => Promise<any>, nfId: number, avisos: string[]) {
   const nf: any = (await blingReq(`/nfe/${nfId}`))?.data;
@@ -56,6 +61,11 @@ async function lerNota(blingReq: (p: string) => Promise<any>, nfId: number, avis
     emitUf: campo(bloco(emit, 'enderEmit'), 'UF'),
     destNome: campo(dest, 'xNome') || txt(nf.contato?.nome),
     destUf: campo(bloco(dest, 'enderDest'), 'UF') || txt(nf.contato?.endereco?.uf),
+    destDoc: campo(dest, 'CNPJ') || campo(dest, 'CPF') || digitos(nf.contato?.numeroDocumento),
+    destIe: campo(dest, 'IE') || txt(nf.contato?.ie),
+    destEndereco: linhasEnderecoDest(bloco(dest, 'enderDest') ? enderecoXml('', bloco(dest, 'enderDest')) : enderecoJson('', nf.contato?.endereco)),
+    valor: Number(campo(bloco(xml, 'ICMSTot'), 'vNF') || nf.valorNota) || null,
+    operacao: campo(bloco(xml, 'ide'), 'tpNF') || '1',
   };
   return { nota: nota as DadosNota | null, xml, nf, motivo: '' };
 }
