@@ -15,7 +15,7 @@ async function status() {
   const autorizarUrl = c.clientId && c.clientSecret && c.redirectUri
     ? `https://melhorenvio.com.br/oauth/authorize?${new URLSearchParams({ client_id: c.clientId, redirect_uri: c.redirectUri, response_type: 'code', scope: ESCOPOS })}`
     : '';
-  return { ok: true, clientId: c.clientId, email: c.email, redirectUri: c.redirectUri, secretConfigurado: !!c.clientSecret, conectado: !!c.refreshToken, expiraEm: c.expiraEm, autorizarUrl };
+  return { ok: true, clientId: c.clientId, email: c.email, redirectUri: c.redirectUri, secretConfigurado: !!c.clientSecret, conectado: !!(c.accessToken || c.refreshToken), porToken: !!c.accessToken && !c.refreshToken, expiraEm: c.expiraEm, autorizarUrl };
 }
 
 melhorEnvioRouter.get('/', async (_req, res, next) => {
@@ -24,7 +24,7 @@ melhorEnvioRouter.get('/', async (_req, res, next) => {
 
 melhorEnvioRouter.post('/', async (req, res, next) => {
   try {
-    await salvarAppME({ clientId: txt(req.body?.clientId), clientSecret: txt(req.body?.clientSecret), email: txt(req.body?.email), redirectUri: txt(req.body?.redirectUri) });
+    await salvarAppME({ clientId: txt(req.body?.clientId), clientSecret: txt(req.body?.clientSecret), email: txt(req.body?.email), redirectUri: txt(req.body?.redirectUri), token: txt(req.body?.token) });
     res.json(await status());
   } catch (e) { next(e); }
 });

@@ -13,6 +13,7 @@ const principal: any = { ...botao, background: 'var(--blue-500)', borderColor: '
 export default function ConfigMelhorEnvioPage() {
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
+  const [token, setToken] = useState('');
   const [email, setEmail] = useState('');
   const [callback, setCallback] = useState('');
   const [info, setInfo] = useState<any>(null);
@@ -22,7 +23,7 @@ export default function ConfigMelhorEnvioPage() {
   const [ocupado, setOcupado] = useState(false);
 
   const aplicar = (d: any) => {
-    setInfo(d); setClientId(d.clientId || ''); setEmail(d.email || ''); setSecret('');
+    setInfo(d); setClientId(d.clientId || ''); setEmail(d.email || ''); setSecret(''); setToken('');
     setCallback(d.redirectUri || `${window.location.origin}/config-melhorenvio`);
   };
 
@@ -48,7 +49,7 @@ export default function ConfigMelhorEnvioPage() {
     setOcupado(false);
   }
 
-  const salvar = () => executar(async () => { aplicar(await api.melhorEnvio.save({ clientId, clientSecret: secret, email, redirectUri: callback })); setMsg('Salvo.'); });
+  const salvar = () => executar(async () => { aplicar(await api.melhorEnvio.save({ clientId, clientSecret: secret, email, redirectUri: callback, token })); setMsg('Salvo.'); });
   const testar = () => executar(async () => { setEnvios((await api.melhorEnvio.envios()).envios); });
 
   return (
@@ -56,21 +57,12 @@ export default function ConfigMelhorEnvioPage() {
       <div style={caixa}>
         <div style={{ fontSize: 15, fontWeight: 600 }}>Melhor Envio — impressão de etiquetas</div>
         <div style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>
-          No Melhor Envio, em Integrações &gt; Área Dev., cadastre um aplicativo usando a URL de redirecionamento abaixo. Depois cole aqui o Client ID e o Secret, salve e clique em Autorizar.
-          O sistema só consulta e imprime etiquetas já compradas.
+          Cole o token de acesso gerado no painel do Melhor Envio (com permissão para ver e imprimir etiquetas). O sistema só consulta e imprime etiquetas já compradas.
         </div>
-        <div>
-          <label style={rotulo}>URL de redirecionamento (copie igual para o aplicativo)</label>
-          <input style={campo} value={callback} onChange={(e) => setCallback(e.target.value)} />
-        </div>
-        <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
           <div>
-            <label style={rotulo}>Client ID</label>
-            <input style={campo} value={clientId} onChange={(e) => setClientId(e.target.value)} autoComplete="off" />
-          </div>
-          <div>
-            <label style={rotulo}>Secret {info?.secretConfigurado ? '(salvo)' : ''}</label>
-            <input style={campo} type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="new-password" placeholder={info?.secretConfigurado ? 'Deixe em branco para manter' : ''} />
+            <label style={rotulo}>Token de acesso {info?.porToken ? '(salvo)' : ''}</label>
+            <input style={campo} type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="new-password" placeholder={info?.porToken ? 'Deixe em branco para manter' : ''} />
           </div>
           <div>
             <label style={rotulo}>E-mail de contato técnico (exigido pela API)</label>
@@ -79,11 +71,34 @@ export default function ConfigMelhorEnvioPage() {
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" style={principal} onClick={salvar} disabled={ocupado}>Salvar</button>
-          <button type="button" style={botao} disabled={ocupado || !info?.autorizarUrl} onClick={() => { window.location.href = info.autorizarUrl; }}>{info?.conectado ? 'Autorizar de novo' : 'Autorizar'}</button>
           <button type="button" style={botao} disabled={ocupado || !info?.conectado} onClick={testar}>Testar (últimos envios)</button>
-          <span style={{ fontSize: 12.5, color: info?.conectado ? '#15803d' : 'var(--gray-500)' }}>{info?.conectado ? 'Conectado' : 'Não conectado'}</span>
+          <span style={{ fontSize: 12.5, color: info?.conectado ? '#15803d' : 'var(--gray-500)' }}>
+            {info?.conectado ? `Conectado${info?.expiraEm ? ` · token vale até ${new Date(info.expiraEm).toLocaleDateString('pt-BR')}` : ''}` : 'Não conectado'}
+          </span>
           {msg ? <span style={{ fontSize: 12.5, color: '#15803d' }}>{msg}</span> : null}
         </div>
+        <details>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--gray-500)' }}>Outra forma: aplicativo (Client ID e Secret)</summary>
+          <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+            <div>
+              <label style={rotulo}>URL de redirecionamento (copie igual para o aplicativo)</label>
+              <input style={campo} value={callback} onChange={(e) => setCallback(e.target.value)} />
+            </div>
+            <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+              <div>
+                <label style={rotulo}>Client ID</label>
+                <input style={campo} value={clientId} onChange={(e) => setClientId(e.target.value)} autoComplete="off" />
+              </div>
+              <div>
+                <label style={rotulo}>Secret {info?.secretConfigurado ? '(salvo)' : ''}</label>
+                <input style={campo} type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="new-password" placeholder={info?.secretConfigurado ? 'Deixe em branco para manter' : ''} />
+              </div>
+            </div>
+            <div>
+              <button type="button" style={botao} disabled={ocupado || !info?.autorizarUrl} onClick={() => { window.location.href = info.autorizarUrl; }}>Autorizar aplicativo (salve antes)</button>
+            </div>
+          </div>
+        </details>
         {erro ? <div style={{ fontSize: 12.5, color: '#b91c1c' }}>{erro}</div> : null}
       </div>
 

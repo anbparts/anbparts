@@ -1,4 +1,4 @@
-// Melhor Envio: conexao OAuth (aplicativo criado em Integracoes > Area Dev) e busca da etiqueta ja comprada no site.
+// Melhor Envio: conexao por token de acesso gerado no painel (ou aplicativo OAuth) e busca da etiqueta ja comprada no site.
 // So LE e imprime: nao cota, nao compra e nao gera etiqueta.
 import { prisma } from './prisma';
 
@@ -21,8 +21,17 @@ export async function lerConfigME(): Promise<ConfigME> {
   };
 }
 
+// validade gravada dentro do proprio token (JWT)
+function validadeDoToken(token: string): string | null {
+  try {
+    const dados = JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString('utf8'));
+    return dados?.exp ? new Date(Number(dados.exp) * 1000).toISOString() : null;
+  } catch { return null; }
+}
+
 // Mudou o aplicativo (Client ID ou Secret): a autorizacao antiga nao vale mais.
-export async function salvarAppME(d: { clientId: string; clientSecret: string; email: string; redirectUri: string }) {
+// Token colado do painel substitui qualquer autorizacao anterior (nao tem refresh).
+export async function salvarAppME(d: { clientId: string; clientSecret: string; email: string; redirectUri: string; token?: string }) {
   const atual = await lerConfigME();
   const secret = d.clientSecret || atual.clientSecret;
   const trocou = atual.clientId !== d.clientId || atual.clientSecret !== secret;
@@ -30,7 +39,10 @@ export async function salvarAppME(d: { clientId: string; clientSecret: string; e
     `UPDATE "MelhorEnvioConfig" SET "clientId"=$1, "clientSecret"=$2, "email"=$3, "redirectUri"=$4, "atualizadoEm"=now() WHERE "id"=1`,
     d.clientId, secret, d.email, d.redirectUri,
   );
-  if (trocou) await prisma.$executeRawUnsafe(`UPDATE "MelhorEnvioConfig" SET "accessToken"=NULL, "refreshToken"=NULL, "expiraEm"=NULL WHERE "id"=1`);
+  const token = String(d.token || '').replace(/^Bearer\s+/i, '').replace(/\s+/g, '');
+  if (token) {
+    await prisma.$executeRawUnsafe(`UPDATE "MelhorEnvioConfig" SET "accessToken"=$1, "refreshToken"=NULL, "expiraEm"=$2::timestamptz WHERE "id"=1`, token, validadeDoToken(token));
+  } else if (trocou) await prisma.$executeRawUnsafe(`UPDATE "MelhorEnvioConfig" SET "accessToken"=NULL, "refreshToken"=NULL, "expiraEm"=NULL WHERE "id"=1`);
 }
 
 const agente = (c: ConfigME) => `ANB Parts${c.email ? ` (${c.email})` : ''}`;
@@ -63,7 +75,8 @@ export async function renovarME() {
 }
 
 export async function conectadoME() {
-  return !!(await lerConfigME()).refreshToken;
+  const c = await lerConfigME();
+  return !!(c.accessToken || c.refreshToken);
 }
 
 // access_token vale 30 dias e o refresh 45: renova com folga, mesmo sem ninguem imprimir
@@ -81,10 +94,12 @@ export function startRenovacaoMelhorEnvio() {
 async function meGet(caminho: string): Promise<Response> {
   const c = await lerConfigME();
   let token = c.accessToken;
-  if (!token || (c.expiraEm && c.expiraEm.getTime() - Date.now() < 3600000)) token = await renovarME();
+  if (c.refreshToken && (!token || (c.expiraEm && c.expiraEm.getTime() - Date.now() < 3600000))) token = await renovarME();
+  if (!token) throw new Error('Melhor Envio nao conectado (Conf. Conexoes > Melhor Envio).');
   const pedir = (t: string) => fetch(`${BASE}${caminho}`, { signal: AbortSignal.timeout(30000), headers: { Accept: 'application/json', Authorization: `Bearer ${t}`, 'User-Agent': agente(c) } });
   let r = await pedir(token);
-  if (r.status === 401) r = await pedir(await renovarME());
+  if (r.status === 401 && c.refreshToken) r = await pedir(await renovarME());
+  if (r.status === 401) throw new Error('Melhor Envio recusou o token (invalido, expirado ou de teste). Gere outro e salve em Conf. Conexoes.');
   return r;
 }
 
