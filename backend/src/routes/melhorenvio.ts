@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { ESCOPOS, autorizarME, lerConfigME, salvarAppME, ultimosEnviosME } from '../lib/melhorenvio';
+import { ESCOPOS, autorizarME, detalheEnvioME, lerConfigME, salvarAppME, ultimosEnviosME } from '../lib/melhorenvio';
 
 export const melhorEnvioRouter = Router();
 const txt = (v: any) => String(v ?? '').trim();
@@ -39,8 +39,14 @@ melhorEnvioRouter.post('/autorizar', async (req, res) => {
 // Teste da conexao: mostra os ultimos envios da conta.
 melhorEnvioRouter.get('/envios', async (_req, res) => {
   try {
-    const envios = (await ultimosEnviosME()).slice(0, 10).map((o: any) => ({
-      id: o.id, protocolo: o.protocol, status: o.status, rastreio: o.tracking, destinatario: o.to?.name, nf: o.invoice?.number, criadoEm: o.created_at,
+    const envios = await Promise.all((await ultimosEnviosME()).slice(0, 10).map(async (o: any) => {
+      // situacao atual (a lista pode estar atrasada em relacao a um cancelamento)
+      const a: any = await detalheEnvioME(String(o.id)).catch(() => null);
+      const marcas = [a?.canceled_at ? 'cancelado' : '', a?.suspended_at ? 'suspenso' : '', a?.expired_at ? 'expirado' : ''].filter(Boolean).join(', ');
+      return {
+        id: o.id, protocolo: o.protocol, status: `${a?.status || o.status}${marcas ? ` (${marcas})` : ''}`,
+        rastreio: o.tracking, destinatario: o.to?.name, nf: o.invoice?.number, criadoEm: o.created_at,
+      };
     }));
     res.json({ ok: true, envios });
   } catch (e: any) { res.status(400).json({ ok: false, error: e?.message || String(e) }); }

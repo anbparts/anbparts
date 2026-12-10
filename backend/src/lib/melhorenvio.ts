@@ -113,7 +113,17 @@ async function meJson(caminho: string): Promise<any> {
 const lista = (d: any): any[] => (Array.isArray(d) ? d : Array.isArray(d?.data) ? d.data : []);
 export const ultimosEnviosME = async () => lista(await meJson('/api/v2/me/orders'));
 
-const descartado = (o: any) => /cancel|expired|pending/i.test(txt(o?.status)) || !!o?.canceled_at || !!o?.expired_at;
+const descartado = (o: any) => /cancel|expired|pending|suspend/i.test(txt(o?.status)) || !!o?.canceled_at || !!o?.expired_at || !!o?.suspended_at;
+export const detalheEnvioME = (id: string) => meJson(`/api/v2/me/orders/${encodeURIComponent(id)}`);
+
+// A busca pode devolver um envio ja cancelado como liberado: confirma a situacao atual de cada um antes de usar.
+async function primeiroValido(candidatos: any[]) {
+  for (const o of candidatos.slice(0, 5)) {
+    const atual = await detalheEnvioME(txt(o.id)).catch((e: any) => { if (/HTTP 404/.test(String(e?.message))) return { status: 'canceled' }; throw e; });
+    if (!descartado(atual)) return o;
+  }
+  return null;
+}
 const maisNovo = (a: any, b: any) => txt(b?.created_at).localeCompare(txt(a?.created_at));
 
 // Etiqueta do pedido: pela chave/numero da NF; sem NF no envio, pelo documento + CEP do destinatario.
@@ -125,18 +135,20 @@ export async function acharEnvioME(p: { chave?: string; nfNumero?: string; docum
   const mesmoCep = (o: any) => !!cep && digitos(o?.to?.postal_code) === cep;
   const escolher = (envios: any[]) => {
     const ok = envios.filter((o) => !descartado(o)).sort(maisNovo);
-    return ok.find((o) => !!p.chave && digitos(o?.invoice?.key) === p.chave)
-      || ok.find((o) => mesmoNumero(o) && (mesmoCliente(o) || mesmoCep(o)))
+    // em ordem de preferencia, sem repetir
+    return Array.from(new Set([
+      ...ok.filter((o) => !!p.chave && digitos(o?.invoice?.key) === p.chave),
+      ...ok.filter((o) => mesmoNumero(o) && (mesmoCliente(o) || mesmoCep(o))),
       // sem NF informada no envio: cliente + CEP (envio com NF diferente nao serve)
-      || ok.find((o) => !digitos(o?.invoice?.key) && !Number(o?.invoice?.number) && mesmoCep(o) && (!documento || mesmoCliente(o)))
-      || null;
+      ...ok.filter((o) => !digitos(o?.invoice?.key) && !Number(o?.invoice?.number) && mesmoCep(o) && (!documento || mesmoCliente(o))),
+    ]));
   };
   if (documento) {
-    const achado = escolher(lista(await meJson(`/api/v2/me/orders/search?q=${documento}`)));
+    const achado = await primeiroValido(escolher(lista(await meJson(`/api/v2/me/orders/search?q=${documento}`))));
     if (achado) return achado;
   }
   const recentes = [...lista(await meJson('/api/v2/me/orders?status=released')), ...lista(await meJson('/api/v2/me/orders?status=posted'))];
-  return escolher(recentes);
+  return primeiroValido(escolher(recentes));
 }
 
 // Arquivo da etiqueta ja gerada. A API responde o arquivo direto ou um link para ele.
