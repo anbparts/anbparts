@@ -223,6 +223,12 @@ export const api = {
     save: (data: any) => req<any>('/conf-correios', { method: 'POST', body: JSON.stringify(data) }),
     consultar: () => req<any>('/conf-correios/consultar', { method: 'POST' }),
   },
+  melhorEnvio: {
+    get: () => req<any>('/melhorenvio'),
+    save: (data: any) => req<any>('/melhorenvio', { method: 'POST', body: JSON.stringify(data) }),
+    autorizar: (code: string) => req<any>('/melhorenvio/autorizar', { method: 'POST', body: JSON.stringify({ code }) }),
+    envios: () => req<any>('/melhorenvio/envios'),
+  },
   confMeta: {
     get: () => req<any>('/conf-meta'),
     save: (data: any) => req<any>('/conf-meta', { method: 'POST', body: JSON.stringify(data) }),

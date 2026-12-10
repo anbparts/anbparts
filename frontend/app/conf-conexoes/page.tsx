@@ -17,6 +17,7 @@ import ConfigMagaluPage from '../config-magalu/page';
 import ConfigOlxPage from '../config-olx/page';
 import ConfGmailPage from '../conf-gmail/page';
 import ConfCorreiosPage from '../conf-correios/page';
+import ConfigMelhorEnvioPage from '../config-melhorenvio/page';
 
 // Conf. Conexoes: reune, em abas, as paginas de configuracao de cada conexao (a pagina inteira dentro da aba).
 // O acesso de cada aba segue o perfil da pagina original (as permissoes antigas continuam valendo).
@@ -34,6 +35,7 @@ const ABAS: Aba[] = [
   { id: 'olx', label: 'OLX', href: '/config-olx', Pagina: ConfigOlxPage },
   { id: 'google', label: 'Google', href: '/conf-gmail', Pagina: ConfGmailPage },
   { id: 'correios', label: 'Correios', href: '/conf-correios', Pagina: ConfCorreiosPage, soBruno: true },
+  { id: 'melhorenvio', label: 'Melhor Envio', href: '/config-melhorenvio', Pagina: ConfigMelhorEnvioPage, soBruno: true },
 ];
 
 export default function ConfConexoesPage() {
@@ -50,7 +52,7 @@ export default function ConfConexoesPage() {
       <div style={{ minHeight: 'var(--topbar-h)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: isPhone ? '12px 14px' : '10px 28px', background: 'var(--white)', borderBottom: '1px solid var(--border)', position: 'sticky', top: 0, zIndex: 60, gap: 12, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontSize: 17, fontWeight: 600, color: 'var(--gray-800)', letterSpacing: '-0.3px' }}>Conf. Conexões</div>
-          <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 2 }}>Anthropic, Meta, Bling, marketplaces, Google e Correios</div>
+          <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 2 }}>Anthropic, Meta, Bling, marketplaces, Google e fretes</div>
         </div>
       </div>
       {visiveis.length ? (

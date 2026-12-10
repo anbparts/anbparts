@@ -21,6 +21,8 @@ export type DadosEtiquetaManual = {
   remetente: { nome: string; linhas: string[] };
   destinatario: Endereco;
   nota: DadosNota | null;
+  imagemEtiqueta?: Buffer | null; // etiqueta pronta (Melhor Envio): substitui a nossa pagina de endereco
+  somenteDanfe?: boolean;
 };
 
 export const formatarCep = (v: string) => { const d = String(v || '').replace(/\D/g, ''); return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : String(v || ''); };
@@ -172,8 +174,11 @@ export function gerarPdfEtiquetaManual(d: DadosEtiquetaManual): Promise<Buffer> 
     doc.on('end', () => resolve(Buffer.concat(partes)));
     doc.on('error', reject);
     try {
-      doc.addPage({ size: [PAGE_W, PAGE_H], margin: 0 });
-      paginaEndereco(doc, d);
+      if (!d.somenteDanfe) {
+        doc.addPage({ size: [PAGE_W, PAGE_H], margin: 0 });
+        if (d.imagemEtiqueta) doc.image(d.imagemEtiqueta, M, M, { fit: [LARG, PAGE_H - M * 2], align: 'center' });
+        else paginaEndereco(doc, d);
+      }
       if (d.nota) {
         doc.addPage({ size: [PAGE_W, PAGE_H], margin: 0 });
         paginaDanfe(doc, d.nota);

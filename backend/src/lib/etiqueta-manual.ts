@@ -1,7 +1,9 @@
 // Etiqueta de pedido MANUAL do Bling (balcao/OLX): junta pedido, nota fiscal e remetente e manda desenhar (etiqueta-manual-pdf.ts).
+// Se o frete foi comprado no Melhor Envio, a pagina 1 e' a etiqueta deles; senao, a nossa de enderecamento.
 // Endereco do destinatario: entrega do pedido -> destinatario da NF -> cadastro do contato no Bling.
 import { prisma } from './prisma';
 import { getConfiguracaoGeral } from './configuracoes-gerais';
+import { acharEnvioME, arquivoEtiquetaME, conectadoME } from './melhorenvio';
 import { DadosNota, Endereco, formatarCep, gerarPdfEtiquetaManual, linhasRemetente } from './etiqueta-manual-pdf';
 
 const txt = (v: any) => String(v ?? '').trim();
@@ -26,6 +28,37 @@ const linhasEnderecoDest = (e: Endereco) => [
   [[e.logradouro, e.numero].filter(Boolean).join(', '), e.complemento, e.bairro].filter(Boolean).join(' - '),
   [e.cep ? formatarCep(e.cep) : '', e.cidade].filter(Boolean).join(' - '),
 ];
+
+// JPEG da etiqueta sem as margens brancas, para ocupar a pagina 100x150 inteira.
+async function aparar(imagem: Buffer): Promise<Buffer> {
+  try {
+    const lib: any = await import('jimp');
+    const Jimp = lib?.Jimp || lib?.default?.Jimp || lib?.default || lib;
+    const img = Jimp.fromBuffer ? await Jimp.fromBuffer(imagem) : await Jimp.read(imagem);
+    img.autocrop();
+    return img.getBuffer ? await img.getBuffer('image/jpeg') : await img.getBufferAsync('image/jpeg');
+  } catch { return imagem; }
+}
+
+// Etiqueta comprada no Melhor Envio para este pedido (jpeg; se nao vier, o PDF original). Falha aqui nunca impede a nossa etiqueta.
+async function etiquetaDoMelhorEnvio(p: { chave?: string; nfNumero?: string; documento?: string; cep?: string }, pedidoNum: string, avisos: string[]) {
+  const nada = { imagem: null as Buffer | null, pdf: null as Buffer | null };
+  try {
+    if (!(await conectadoME())) return nada;
+    const envio = await acharEnvioME(p);
+    if (!envio) { avisos.push(`Pedido ${pedidoNum}: nao achei etiqueta comprada no Melhor Envio - saiu a nossa etiqueta de endereco.`); return nada; }
+    try {
+      const arquivo = await arquivoEtiquetaME(String(envio.id), 'jpeg');
+      if (arquivo.subarray(0, 4).toString('latin1') === '%PDF') return { ...nada, pdf: arquivo };
+      return { ...nada, imagem: await aparar(arquivo) };
+    } catch {
+      return { ...nada, pdf: await arquivoEtiquetaME(String(envio.id), 'pdf') };
+    }
+  } catch (e: any) {
+    avisos.push(`Pedido ${pedidoNum}: Melhor Envio - ${e?.message || e} (se a etiqueta ainda nao foi gerada, gere no site). Saiu a nossa etiqueta.`);
+    return nada;
+  }
+}
 
 // Nota fiscal do pedido: so vale autorizada (com protocolo no XML, ou situacao Autorizada/DANFE emitida no Bling).
 async function lerNota(blingReq: (p: string) => Promise<any>, nfId: number, avisos: string[]) {
@@ -107,8 +140,18 @@ export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: str
       destinatario = enderecoJson(nome, c?.endereco?.geral || c?.endereco);
     } catch (e: any) { avisos.push(`Pedido ${pedidoNum}: nao consegui ler o cadastro do cliente no Bling (${e?.message || e}).`); }
   }
-  if (!completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
+  const me = await etiquetaDoMelhorEnvio({
+    chave: nota?.chave, nfNumero: nota?.numero, documento: nota?.destDoc || txt(pedido.contato?.numeroDocumento), cep: destinatario.cep,
+  }, pedidoNum, avisos);
+  if (!me.imagem && !me.pdf && !completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
 
-  const pdf = await gerarPdfEtiquetaManual({ pedidoNum, remetente: await lerRemetente(lida?.xml || ''), destinatario, nota });
-  return { pdf, pedidoNum, avisos };
+  const dados = { pedidoNum, remetente: await lerRemetente(lida?.xml || ''), destinatario, nota };
+  // etiqueta do Melhor Envio so em PDF: vai como veio, e a DANFE em um arquivo separado
+  if (me.pdf) {
+    const pdfs = [{ nome: pedidoNum, pdf: me.pdf }];
+    if (nota) pdfs.push({ nome: `${pedidoNum}-danfe`, pdf: await gerarPdfEtiquetaManual({ ...dados, somenteDanfe: true }) });
+    return { pdfs, pedidoNum, avisos };
+  }
+  const pdf = await gerarPdfEtiquetaManual({ ...dados, imagemEtiqueta: me.imagem });
+  return { pdfs: [{ nome: pedidoNum, pdf }], pedidoNum, avisos };
 }

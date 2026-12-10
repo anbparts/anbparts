@@ -86,7 +86,7 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     for (const m of manuais) {
       try {
         const r = await etiquetaPedidoManual(m.id, m.pedidoNum);
-        arquivosPedido.push({ canal: 'Manual', pedidoNum: r.pedidoNum, pdfBase64: r.pdf.toString('base64'), total: 1 });
+        r.pdfs.forEach((a, i) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: i === 0 ? 1 : 0 }));
         avisos.push(...r.avisos);
       } catch (e: any) { falhas.push({ pedidoNum: m.pedidoNum, orderSn: m.id, motivo: `Manual: ${e?.message || e}` }); }
     }
