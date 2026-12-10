@@ -1,5 +1,5 @@
-// E-mail de "venda efetivada" para pedidos de marketplaces (Mercado Livre, Magalu, Shopee, Nuvemshop...).
-// O e-mail proprio do ML vinha falhando, entao o ML tambem entra aqui. A OLX tem o seu; pedido manual (balcao) nao e marketplace, entao ficam de fora.
+// E-mail de "venda efetivada" para pedidos de marketplaces (Mercado Livre, Magalu, Shopee, Nuvemshop...) e pedidos manuais do Bling
+// (balcao e OLX; a OLX tem ainda o aviso proprio de venda detectada, para gerar o pedido).
 // Disparado quando a baixa da venda e gravada (importacao automatica de vendas ou manual) — ver baixarPecasVenda em routes/bling.ts.
 // Cada pedido avisa uma unica vez; vendas antigas (importacao de historico) nao disparam e-mail.
 import { prisma } from './prisma';
@@ -62,8 +62,9 @@ export async function avisarVendaMarketplace(p: { pedidoId?: any; pedidoNum?: an
       `SELECT "numero","numeroLoja","data"::text AS data,"canal","clienteNome","totalProdutos","total","frete","desconto","entregaCidade","entregaUf","cancelado" FROM "BlingPedido" WHERE "id"=$1::bigint`, pedidoId,
     ))[0];
     if (!ped) { await marcar(pedidoId, 'erro', null, 'Pedido nao encontrado apos sincronizar'); return; }
-    const canal = txt(ped.canal);
-    if (!canal || /^manual$/i.test(canal)) { await marcar(pedidoId, 'ignorado', canal || 'Manual'); return; } // balcao/OLX: nao e marketplace integrado
+    const canal = txt(ped.canal) || 'Manual';
+    const manual = /^manual$/i.test(canal);
+    const chamada = manual ? 'Venda manual registrada!' : `Você vendeu no ${canal}!`;
     if (ped.cancelado) { await marcar(pedidoId, 'ignorado', canal); return; }
 
     const itensPedido = await prisma.$queryRawUnsafe<any[]>(`SELECT "sku","descricao","quantidade","valor","total" FROM "BlingPedidoItem" WHERE "pedidoId"=$1::bigint ORDER BY "id"`, pedidoId);
@@ -90,8 +91,8 @@ export async function avisarVendaMarketplace(p: { pedidoId?: any; pedidoNum?: an
 
     const html = renderAlertEmailLayout({
       eyebrow: `Venda · ${esc(canal)} · ANB Parts`,
-      title: esc(`Você vendeu no ${canal}! ${primeiro.length > 90 ? primeiro.slice(0, 87) + '...' : primeiro}`),
-      subtitle: esc(`Pedido #${numero}${txt(ped.numeroLoja) ? ` · pedido na loja ${txt(ped.numeroLoja)}` : ''}${ped.data ? ` · ${String(ped.data).slice(8, 10)}/${String(ped.data).slice(5, 7)}/${String(ped.data).slice(0, 4)}` : ''} · prepare o pacote e emita a etiqueta`),
+      title: esc(`${chamada} ${primeiro.length > 90 ? primeiro.slice(0, 87) + '...' : primeiro}`),
+      subtitle: esc(`Pedido #${numero}${txt(ped.numeroLoja) ? ` · pedido na loja ${txt(ped.numeroLoja)}` : ''}${ped.data ? ` · ${String(ped.data).slice(8, 10)}/${String(ped.data).slice(5, 7)}/${String(ped.data).slice(0, 4)}` : ''}${manual ? ' · pedido lançado no Bling' : ' · prepare o pacote e emita a etiqueta'}`),
       contentHtml: renderEmailPanel(
         `<table style="width:100%;border-collapse:collapse;"><thead><tr>
             <th style="text-align:left;padding:6px 10px;font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.08em;border-bottom:1px solid #cbd5e1;">SKU</th>
@@ -112,13 +113,13 @@ export async function avisarVendaMarketplace(p: { pedidoId?: any; pedidoNum?: an
       ),
     });
     const textoLinhas = [
-      `Você vendeu no ${canal}!`, `Pedido #${numero}${txt(ped.numeroLoja) ? ` (loja ${txt(ped.numeroLoja)})` : ''}`, '',
+      chamada, `Pedido #${numero}${txt(ped.numeroLoja) ? ` (loja ${txt(ped.numeroLoja)})` : ''}`, '',
       ...itensPedido.map((i) => `${i.sku || '-'} - ${i.descricao} (${Number(i.quantidade || 1)}u.) ${brl(i.total || i.valor)}`), '',
       txt(ped.clienteNome) ? `Te comprou: ${txt(ped.clienteNome)}` : '', local ? `Entrega: ${local}` : '', `Total do pedido: ${brl(ped.total)}`, liquido > 0 ? `Líquido estimado: ${brl(liquido)}` : '',
     ].filter((l, i, a) => l !== '' || a[i - 1] !== '');
     await sendResendEmail({
       apiKey: geral.resendApiKey, from: geral.emailRemetente || DEFAULT_RESEND_FROM, to,
-      subject: `Você vendeu no ${canal}! ${primeiro.length > 70 ? primeiro.slice(0, 67) + '...' : primeiro}`, html, text: textoLinhas.join('\n'),
+      subject: `${chamada} ${primeiro.length > 70 ? primeiro.slice(0, 67) + '...' : primeiro}`, html, text: textoLinhas.join('\n'),
     });
     await marcar(pedidoId, 'enviado', canal);
   } catch (e: any) {

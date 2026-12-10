@@ -218,6 +218,11 @@ export const api = {
     }),
     visitasHoje: () => req<any>('/mercado-livre/visitas-hoje'),
   },
+  confCorreios: {
+    get: () => req<any>('/conf-correios'),
+    save: (data: any) => req<any>('/conf-correios', { method: 'POST', body: JSON.stringify(data) }),
+    consultar: () => req<any>('/conf-correios/consultar', { method: 'POST' }),
+  },
   confMeta: {
     get: () => req<any>('/conf-meta'),
     save: (data: any) => req<any>('/conf-meta', { method: 'POST', body: JSON.stringify(data) }),

@@ -1,0 +1,119 @@
+import { Router } from 'express';
+import { prisma } from '../lib/prisma';
+
+export const confCorreiosRouter = Router();
+
+// Conf. Conexoes -> Correios: guarda o codigo de acesso das APIs (CWS) e consulta o que a conta tem (contrato, cartao, servicos).
+// Restrito ao Bruno. O codigo de acesso e o token nunca sao devolvidos ao front.
+const HOST = 'https://api.correios.com.br';
+const txt = (v: any) => String(v ?? '').trim();
+
+confCorreiosRouter.use((req: any, res, next) => {
+  if (txt(req.authUser?.username).toLowerCase() !== 'bruno') return res.status(403).json({ ok: false, error: 'Acesso permitido somente para o administrador.' });
+  next();
+});
+
+async function lerConfig() {
+  await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
+    "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
+  const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
+  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem) };
+}
+
+const paraTela = (c: { usuario: string; codigoAcesso: string; cartaoPostagem: string }) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, codigoConfigurado: !!c.codigoAcesso });
+
+confCorreiosRouter.get('/', async (_req, res, next) => {
+  try { res.json(paraTela(await lerConfig())); } catch (e) { next(e); }
+});
+
+// Codigo de acesso em branco mantem o que ja esta salvo.
+confCorreiosRouter.post('/', async (req, res, next) => {
+  try {
+    const atual = await lerConfig();
+    const novo = {
+      usuario: txt(req.body?.usuario).replace(/\s/g, ''),
+      codigoAcesso: txt(req.body?.codigoAcesso) || atual.codigoAcesso,
+      cartaoPostagem: txt(req.body?.cartaoPostagem).replace(/\D/g, ''),
+    };
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem") VALUES (1,$1,$2,$3)
+       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","atualizadoEm"=now()`,
+      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem,
+    );
+    res.json(paraTela(novo));
+  } catch (e) { next(e); }
+});
+
+async function chamar(url: string, init: RequestInit): Promise<{ status: number; ok: boolean; dados: any }> {
+  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(25000) });
+  const corpo = await r.text();
+  let dados: any = corpo;
+  try { dados = JSON.parse(corpo); } catch { dados = corpo.slice(0, 500); }
+  return { status: r.status, ok: r.ok, dados };
+}
+
+const motivo = (r: { status: number; dados: any }) => {
+  const m = Array.isArray(r.dados?.msgs) ? r.dados.msgs.join(' | ') : txt(typeof r.dados === 'string' ? r.dados : r.dados?.message);
+  return `HTTP ${r.status}${m ? ` - ${m}` : ''}`;
+};
+
+// tira da resposta o que e sigiloso antes de mandar pra tela
+const semSegredo = (d: any) => {
+  if (!d || typeof d !== 'object') return d;
+  const { token, chv, ip, certificado, id, ...resto } = d;
+  return resto;
+};
+
+// POST /conf-correios/consultar — autentica e levanta contratos, cartoes de postagem e servicos. So leitura.
+confCorreiosRouter.post('/consultar', async (_req, res) => {
+  try {
+    const cfg = await lerConfig();
+    if (!cfg.usuario || !cfg.codigoAcesso) return res.status(400).json({ ok: false, error: 'Salve o usuario e o codigo de acesso antes de consultar.' });
+    const basic = `Basic ${Buffer.from(`${cfg.usuario}:${cfg.codigoAcesso}`).toString('base64')}`;
+    const autenticar = (caminho: string, corpo?: any) => chamar(`${HOST}/token/v1/autentica${caminho}`, {
+      method: 'POST', headers: { Authorization: basic, Accept: 'application/json', 'Content-Type': 'application/json' }, body: corpo ? JSON.stringify(corpo) : undefined,
+    });
+
+    const login = await autenticar('');
+    if (!login.ok || !login.dados?.token) return res.status(400).json({ ok: false, error: `Os Correios recusaram o usuario/codigo de acesso (${motivo(login)}).` });
+
+    const cnpj = txt(login.dados.cnpj) || cfg.usuario.replace(/\D/g, '');
+    const avisos: string[] = [];
+    let tokenAtual: string = login.dados.token;
+    const ler = (caminho: string) => chamar(`${HOST}/meucontrato/v1/empresas/${cnpj}${caminho}`, { headers: { Authorization: `Bearer ${tokenAtual}`, Accept: 'application/json' } });
+    const lista = (d: any): any[] => (Array.isArray(d) ? d : Array.isArray(d?.itens) ? d.itens : []);
+
+    // com o cartao informado, o token do cartao e' o que enxerga o contrato e as APIs restritas (pre-postagem)
+    let tokenCartao: any = null;
+    const usarCartao = async (numero: string) => {
+      const r = await autenticar('/cartaopostagem', { numero });
+      if (r.ok && r.dados?.token) { tokenCartao = semSegredo(r.dados); tokenAtual = r.dados.token; }
+      else avisos.push(`Cartao ${numero}: ${motivo(r)}`);
+    };
+    if (cfg.cartaoPostagem) await usarCartao(cfg.cartaoPostagem);
+
+    const contratos: any[] = [];
+    const rc = await ler('/contratos');
+    if (!rc.ok) avisos.push(`Consulta de contratos: ${motivo(rc)}`);
+    for (const c of lista(rc.dados).slice(0, 5)) {
+      const numero = txt(c?.nuContrato);
+      const rcart = await ler(`/contratos/${numero}/cartoes?page=0&size=20`);
+      if (!rcart.ok) avisos.push(`Cartoes do contrato ${numero}: ${motivo(rcart)}`);
+      contratos.push({ ...c, cartoes: lista(rcart.dados) });
+    }
+
+    // sem cartao salvo: usa o primeiro encontrado so para esta consulta
+    const cartaoDescoberto = txt(contratos.find((c) => c.cartoes.length)?.cartoes[0]?.nuCartaoPostagem);
+    if (!tokenCartao && !cfg.cartaoPostagem && cartaoDescoberto) await usarCartao(cartaoDescoberto);
+
+    for (const c of contratos) {
+      const rs = await ler(`/contratos/${txt(c.nuContrato)}/servicos?page=0&size=100`);
+      if (!rs.ok) avisos.push(`Servicos do contrato ${txt(c.nuContrato)}: ${motivo(rs)}`);
+      c.servicos = lista(rs.dados);
+    }
+
+    res.json({ ok: true, cnpj, contratos, avisos, usuario: semSegredo(login.dados), cartao: tokenCartao });
+  } catch (e: any) {
+    res.status(400).json({ ok: false, error: `Nao consegui falar com os Correios: ${e?.message || e}` });
+  }
+});
