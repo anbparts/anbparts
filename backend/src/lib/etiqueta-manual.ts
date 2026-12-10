@@ -2,7 +2,7 @@
 // Endereco do destinatario: entrega do pedido -> destinatario da NF -> cadastro do contato no Bling.
 import { prisma } from './prisma';
 import { getConfiguracaoGeral } from './configuracoes-gerais';
-import { DadosNota, Endereco, formatarCep, gerarPdfEtiquetaManual } from './etiqueta-manual-pdf';
+import { DadosNota, Endereco, formatarCep, gerarPdfEtiquetaManual, linhasRemetente } from './etiqueta-manual-pdf';
 
 const txt = (v: any) => String(v ?? '').trim();
 const digitos = (v: any) => txt(v).replace(/\D/g, '');
@@ -66,12 +66,12 @@ async function lerRemetente(xml: string) {
   const emit = bloco(xml, 'emit');
   const nome = txt(geral.empresaRazaoSocial) || campo(emit, 'xNome') || 'ANB PARTS LTDA';
   const cadastro = txt(geral.empresaEnderecoCompleto);
-  if (/\d{5}-?\s?\d{3}/.test(cadastro)) return { nome, linhas: cadastro.split(/\r?\n/).map(txt).filter(Boolean) };
+  if (/\d{5}-?\s?\d{3}/.test(cadastro)) return { nome, linhas: linhasRemetente(cadastro) };
   const e = enderecoXml(nome, bloco(emit, 'enderEmit'));
   if (completo(e)) {
     return { nome, linhas: [[e.logradouro, e.numero, e.complemento].filter(Boolean).join(', '), e.bairro, `${e.cidade} - ${e.uf}  CEP ${formatarCep(e.cep)}`] };
   }
-  return { nome, linhas: cadastro ? cadastro.split(/\r?\n/).map(txt).filter(Boolean) : [] };
+  return { nome, linhas: linhasRemetente(cadastro) };
 }
 
 export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: string) {

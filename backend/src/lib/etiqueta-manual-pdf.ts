@@ -26,13 +26,13 @@ export type DadosEtiquetaManual = {
 export const formatarCep = (v: string) => { const d = String(v || '').replace(/\D/g, ''); return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : String(v || ''); };
 
 // Code128 desenhado em vetor, com cada modulo num multiplo inteiro do ponto da impressora (203 dpi = 0,125 mm) para o leitor nao falhar.
-function codigoDeBarras(doc: any, texto: string, y: number, altura: number, larguraMax: number) {
+function codigoDeBarras(doc: any, texto: string, y: number, altura: number, larguraMax: number, esquerda?: number) {
   const sbs: number[] = bwipjs.raw({ bcid: 'code128', text: texto })[0].sbs;
   const modulos = sbs.reduce((a, b) => a + b, 0);
   const ponto = MM(0.125);
   const pontos = Math.max(1, Math.min(4, Math.floor(larguraMax / (modulos * ponto))));
   const modulo = pontos * ponto;
-  let x = (PAGE_W - modulos * modulo) / 2;
+  let x = esquerda ?? (PAGE_W - modulos * modulo) / 2;
   sbs.forEach((w, i) => {
     if (i % 2 === 0) doc.rect(x, y, w * modulo, altura).fill('#000');
     x += w * modulo;
@@ -50,38 +50,48 @@ function escrever(doc: any, texto: string, x: number, y: number, o: { tam: numbe
   return doc.y;
 }
 
+// Endereco da empresa digitado em varias linhas ("Bairro: x", "CEP: y"): tira os rotulos e junta em 2 linhas.
+export function linhasRemetente(texto: string): string[] {
+  const partes = String(texto || '').split(/\r?\n/).map((l) => {
+    const t = l.trim();
+    const cep = /^cep\s*:?\s*(.+)$/i.exec(t);
+    return cep ? `CEP ${formatarCep(cep[1])}` : t.replace(/^(endere[cç]o|bair{1,2}o|cidade\s*\/\s*estado|cidade)\s*:\s*/i, '');
+  }).filter(Boolean);
+  return partes.length > 1 ? [partes[0], partes.slice(1).join(' - ')] : partes;
+}
+
+// nome digitado todo em minusculas sai com iniciais maiusculas
+const nomeProprio = (v: string) => (v === v.toLowerCase() ? v.split(' ').map((w, i) => (i && /^(da|de|do|das|dos|e)$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ') : v);
+
 function paginaEndereco(doc: any, d: DadosEtiquetaManual) {
   moldura(doc);
-  const x = M + MM(3);
+  const x = M + MM(5);
+  const largura = LARG - MM(10);
 
-  // topo: pedido e NF
-  escrever(doc, 'CORREIOS', x, M + MM(3.4), { tam: 15, forte: true });
-  escrever(doc, `Pedido ${d.pedidoNum}${d.nota ? `   NF ${d.nota.numero}` : ''}`, x, M + MM(4), { tam: 11, forte: true, alinhar: 'right' });
-  linha(doc, M + MM(12));
+  // topo: transportadora, pedido e NF
+  escrever(doc, 'CORREIOS', x, M + MM(5), { tam: 14, forte: true, largura });
+  escrever(doc, `Pedido ${d.pedidoNum}`, x, M + MM(3.6), { tam: 10, forte: true, largura, alinhar: 'right' });
+  if (d.nota) escrever(doc, `NF ${d.nota.numero}`, x, M + MM(8.2), { tam: 9, largura, alinhar: 'right' });
+  linha(doc, M + MM(15));
 
   // destinatario
-  doc.rect(M, M + MM(12), LARG, MM(8)).fill('#000');
-  escrever(doc, 'DESTINATÁRIO', x, M + MM(14), { tam: 12, forte: true, cor: '#fff' });
   const p = d.destinatario;
-  let y = M + MM(23);
-  y = escrever(doc, p.nome, x, y, { tam: 15, forte: true }) + MM(2);
-  y = escrever(doc, [p.logradouro, p.numero || 'S/N'].filter(Boolean).join(', '), x, y, { tam: 12 }) + MM(0.8);
-  if (p.complemento) y = escrever(doc, p.complemento, x, y, { tam: 12 }) + MM(0.8);
-  if (p.bairro) y = escrever(doc, p.bairro, x, y, { tam: 12 }) + MM(0.8);
-  y = escrever(doc, `${p.cidade} - ${p.uf}`, x, y, { tam: 13, forte: true }) + MM(2);
-  y = escrever(doc, `CEP ${formatarCep(p.cep)}`, x, y, { tam: 22, forte: true });
+  let y = escrever(doc, 'DESTINATÁRIO', x, M + MM(20), { tam: 8, forte: true, largura }) + MM(2.5);
+  y = escrever(doc, nomeProprio(p.nome), x, y, { tam: 13, forte: true, largura }) + MM(2);
+  const linhas = [[p.logradouro, p.numero || 'S/N'].filter(Boolean).join(', '), p.complemento, p.bairro].filter(Boolean);
+  for (const l of linhas) y = escrever(doc, l, x, y, { tam: 11, largura }) + MM(0.9);
+  y = escrever(doc, `${p.cidade} - ${p.uf}`, x, y, { tam: 11, largura }) + MM(4);
+  y = escrever(doc, `CEP ${formatarCep(p.cep)}`, x, y, { tam: 16, forte: true, largura }) + MM(2.5);
 
-  // codigo de barras do CEP, sempre na mesma altura
+  // codigo de barras do CEP logo abaixo dele, alinhado com o texto
   const cep = p.cep.replace(/\D/g, '');
-  if (cep.length === 8) codigoDeBarras(doc, cep, M + MM(86), MM(20), MM(70));
-  escrever(doc, formatarCep(p.cep), x, M + MM(107.5), { tam: 10, alinhar: 'center' });
+  if (cep.length === 8) codigoDeBarras(doc, cep, y, MM(18), MM(50), x);
 
-  // remetente
-  linha(doc, M + MM(114));
-  let r = M + MM(117);
-  r = escrever(doc, 'REMETENTE', x, r, { tam: 9, forte: true }) + MM(1);
-  r = escrever(doc, d.remetente.nome, x, r, { tam: 11, forte: true }) + MM(0.8);
-  for (const l of d.remetente.linhas.filter(Boolean)) r = escrever(doc, l, x, r, { tam: 9.5 }) + MM(0.4);
+  // remetente no rodape
+  linha(doc, M + MM(110));
+  let r = escrever(doc, 'REMETENTE', x, M + MM(114), { tam: 8, forte: true, largura }) + MM(2);
+  r = escrever(doc, d.remetente.nome, x, r, { tam: 10, forte: true, largura }) + MM(1.2);
+  for (const l of d.remetente.linhas.filter(Boolean)) r = escrever(doc, l, x, r, { tam: 8.5, largura }) + MM(0.6);
 }
 
 function paginaDanfe(doc: any, n: DadosNota) {
