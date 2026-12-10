@@ -1,0 +1,104 @@
+// Etiqueta de pedido MANUAL do Bling (balcao/OLX): junta pedido, nota fiscal e remetente e manda desenhar (etiqueta-manual-pdf.ts).
+// Endereco do destinatario: entrega do pedido -> destinatario da NF -> cadastro do contato no Bling.
+import { prisma } from './prisma';
+import { getConfiguracaoGeral } from './configuracoes-gerais';
+import { DadosNota, Endereco, formatarCep, gerarPdfEtiquetaManual } from './etiqueta-manual-pdf';
+
+const txt = (v: any) => String(v ?? '').trim();
+const digitos = (v: any) => txt(v).replace(/\D/g, '');
+
+const entidades = (v: string) => v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+const bloco = (xml: string, tag: string) => new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(xml)?.[1] || '';
+const campo = (xml: string, tag: string) => entidades(bloco(xml, tag).trim());
+const dataBr = (v: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}:\d{2}))?/.exec(txt(v)); return m ? `${m[3]}/${m[2]}/${m[1]}${m[4] ? ` ${m[4]}` : ''}` : txt(v); };
+
+const completo = (e: Endereco) => !!(e.logradouro && e.cidade && e.uf && digitos(e.cep).length === 8);
+const enderecoJson = (nome: string, a: any): Endereco => ({
+  nome, logradouro: txt(a?.endereco), numero: txt(a?.numero), complemento: txt(a?.complemento), bairro: txt(a?.bairro),
+  cidade: txt(a?.municipio), uf: txt(a?.uf), cep: txt(a?.cep),
+});
+const enderecoXml = (nome: string, x: string): Endereco => ({
+  nome, logradouro: campo(x, 'xLgr'), numero: campo(x, 'nro'), complemento: campo(x, 'xCpl'), bairro: campo(x, 'xBairro'),
+  cidade: campo(x, 'xMun'), uf: campo(x, 'UF'), cep: campo(x, 'CEP'),
+});
+
+// Nota fiscal do pedido: so vale autorizada (com protocolo no XML, ou situacao Autorizada/DANFE emitida no Bling).
+async function lerNota(blingReq: (p: string) => Promise<any>, nfId: number, avisos: string[]) {
+  const nf: any = (await blingReq(`/nfe/${nfId}`))?.data;
+  if (!nf) return null;
+  const situacao = Number(nf.situacao?.id ?? nf.situacao ?? 0);
+  let xml = '';
+  const link = txt(nf.xml);
+  if (link.startsWith('<')) xml = link;
+  else if (/^https:\/\//i.test(link)) {
+    try { xml = await (await fetch(link, { signal: AbortSignal.timeout(20000) })).text(); }
+    catch (e: any) { avisos.push(`Nao consegui baixar o XML da NF ${txt(nf.numero)}: ${e?.message || e}`); }
+  }
+  const prot = bloco(xml, 'infProt');
+  const autorizada = (campo(prot, 'cStat') === '100' || campo(prot, 'cStat') === '150' || situacao === 5 || situacao === 6) && situacao !== 2;
+  const chave = digitos(nf.chaveAcesso) || digitos(campo(prot, 'chNFe'));
+  if (!autorizada || chave.length !== 44) return { nota: null as DadosNota | null, xml: '', nf, motivo: `NF ${txt(nf.numero) || nfId} ainda nao autorizada` };
+
+  const emit = bloco(xml, 'emit');
+  const dest = bloco(xml, 'dest');
+  const geral: any = await getConfiguracaoGeral();
+  const anexos: any = geral.empresaAnexos || {};
+  const nota: DadosNota = {
+    numero: String(Number(txt(nf.numero)) || txt(nf.numero)),
+    serie: txt(nf.serie) || campo(bloco(xml, 'ide'), 'serie') || '1',
+    emissao: dataBr(campo(bloco(xml, 'ide'), 'dhEmi') || txt(nf.dataEmissao)).slice(0, 10),
+    chave,
+    protocolo: campo(prot, 'nProt'),
+    protocoloData: dataBr(campo(prot, 'dhRecbto')),
+    emitNome: campo(emit, 'xNome') || txt(geral.empresaRazaoSocial),
+    emitCnpj: campo(emit, 'CNPJ') || digitos(geral.empresaCnpj),
+    emitIe: campo(emit, 'IE') || txt(anexos?.__dadosEmpresa?.inscricaoEstadual),
+    emitUf: campo(bloco(emit, 'enderEmit'), 'UF'),
+    destNome: campo(dest, 'xNome') || txt(nf.contato?.nome),
+    destUf: campo(bloco(dest, 'enderDest'), 'UF') || txt(nf.contato?.endereco?.uf),
+  };
+  return { nota: nota as DadosNota | null, xml, nf, motivo: '' };
+}
+
+// Remetente: o endereco do cadastro da empresa (quando tem CEP); senao o endereco do emitente da NF.
+async function lerRemetente(xml: string) {
+  const geral: any = await getConfiguracaoGeral();
+  const emit = bloco(xml, 'emit');
+  const nome = txt(geral.empresaRazaoSocial) || campo(emit, 'xNome') || 'ANB PARTS LTDA';
+  const cadastro = txt(geral.empresaEnderecoCompleto);
+  if (/\d{5}-?\s?\d{3}/.test(cadastro)) return { nome, linhas: cadastro.split(/\r?\n/).map(txt).filter(Boolean) };
+  const e = enderecoXml(nome, bloco(emit, 'enderEmit'));
+  if (completo(e)) {
+    return { nome, linhas: [[e.logradouro, e.numero, e.complemento].filter(Boolean).join(', '), e.bairro, `${e.cidade} - ${e.uf}  CEP ${formatarCep(e.cep)}`] };
+  }
+  return { nome, linhas: cadastro ? cadastro.split(/\r?\n/).map(txt).filter(Boolean) : [] };
+}
+
+export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: string) {
+  const { blingReq } = await import('../routes/bling');
+  const avisos: string[] = [];
+  const pedido: any = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data;
+  if (!pedido?.id) throw new Error('Pedido nao encontrado no Bling.');
+  const pedidoNum = txt(pedido.numero) || pedidoNumLocal;
+
+  const nfId = Number(pedido.notaFiscal?.id || 0);
+  const lida = nfId ? await lerNota(blingReq as any, nfId, avisos) : null;
+  const nota = lida?.nota || null;
+  if (!nota) avisos.push(`Pedido ${pedidoNum}: ${lida?.motivo || 'sem nota fiscal'} - saiu so a etiqueta de endereco (sem nota, os Correios exigem a DC-e).`);
+  else if (!nota.protocolo) avisos.push(`Pedido ${pedidoNum}: a DANFE saiu sem o protocolo de autorizacao (XML indisponivel).`);
+
+  const nome = txt(pedido.transporte?.etiqueta?.nome) || txt(pedido.contato?.nome) || nota?.destNome || '';
+  let destinatario = enderecoJson(nome, pedido.transporte?.etiqueta);
+  if (!completo(destinatario) && lida?.xml) destinatario = enderecoXml(nome, bloco(bloco(lida.xml, 'dest'), 'enderDest'));
+  if (!completo(destinatario) && lida?.nf) destinatario = enderecoJson(nome, lida.nf.contato?.endereco);
+  if (!completo(destinatario) && pedido.contato?.id) {
+    try {
+      const c: any = (await blingReq(`/contatos/${pedido.contato.id}`) as any)?.data;
+      destinatario = enderecoJson(nome, c?.endereco?.geral || c?.endereco);
+    } catch (e: any) { avisos.push(`Pedido ${pedidoNum}: nao consegui ler o cadastro do cliente no Bling (${e?.message || e}).`); }
+  }
+  if (!completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
+
+  const pdf = await gerarPdfEtiquetaManual({ pedidoNum, remetente: await lerRemetente(lida?.xml || ''), destinatario, nota });
+  return { pdf, pedidoNum, avisos };
+}

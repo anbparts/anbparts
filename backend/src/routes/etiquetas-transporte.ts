@@ -1,10 +1,12 @@
 // Etiqueta de transporte (PDF 100x150 mm para a impressora termica), gerada a partir dos pedidos selecionados no
-// Relatorio de Separacao - PDF. Shopee (API da Shopee, ZPL -> PDF) e Mercado Livre (/shipment_labels, PDF do proprio ML).
+// Relatorio de Separacao - PDF. Shopee (API da Shopee, ZPL -> PDF), Mercado Livre (/shipment_labels, PDF do proprio ML)
+// e pedido manual (etiqueta nossa de postagem + DANFE simplificada).
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { listarEtiquetaTransporteLog, lerEtiquetaTransporteLog } from '../lib/etiqueta-transporte-log';
 import { magaluReqBruto } from '../lib/magalu-api';
 import { diagnosticoEtiquetaShopee, etiquetaMercadoLivre, etiquetaShopee } from '../lib/etiqueta-transporte';
+import { etiquetaPedidoManual } from '../lib/etiqueta-manual';
 
 export const etiquetasTransporteRouter = Router();
 
@@ -44,19 +46,21 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     const ignorados: { pedidoNum: string; motivo: string }[] = [];
     const shopeePorSn = new Map<string, string>(); // order_sn -> numero do pedido no sistema
     const mlPorRef = new Map<string, string>();    // id do pedido no ML -> numero do pedido no sistema
+    const manuais: { id: string; pedidoNum: string }[] = [];
     for (const id of ids) {
       const r = porId.get(id);
       const num = r?.numero || id;
       if (!r) { ignorados.push({ pedidoNum: num, motivo: 'Pedido nao encontrado na base local (atualize a lista).' }); continue; }
+      if (!String(r.canal || '').trim() || /^manual$/i.test(String(r.canal).trim())) { manuais.push({ id, pedidoNum: num }); continue; }
       const shopee = ehShopee(r.canal);
       const ml = ehML(r.canal);
-      if (!shopee && !ml) { ignorados.push({ pedidoNum: num, motivo: `Canal ${r.canal || 'desconhecido'}: etiqueta disponivel so para Shopee e Mercado Livre.` }); continue; }
+      if (!shopee && !ml) { ignorados.push({ pedidoNum: num, motivo: `Canal ${r.canal || 'desconhecido'}: etiqueta disponivel so para Shopee, Mercado Livre e pedido manual.` }); continue; }
       const sn = await numeroLojaDoPedido(id, r.numeroLoja);
       if (!sn) { ignorados.push({ pedidoNum: num, motivo: 'Pedido sem o numero da loja (id do pedido no marketplace).' }); continue; }
       (shopee ? shopeePorSn : mlPorRef).set(sn, num);
     }
-    if (!shopeePorSn.size && !mlPorRef.size) {
-      return res.status(400).json({ ok: false, error: 'Nenhum dos pedidos selecionados e da Shopee ou do Mercado Livre (ou falta o numero da loja).', ignorados });
+    if (!shopeePorSn.size && !mlPorRef.size && !manuais.length) {
+      return res.status(400).json({ ok: false, error: 'Nenhum dos pedidos selecionados e da Shopee, do Mercado Livre (ou falta o numero da loja) ou manual.', ignorados });
     }
 
     const falhas: { pedidoNum: string; orderSn: string; motivo: string }[] = [];
@@ -78,6 +82,13 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
         for (const x of r.falhas) falhas.push({ pedidoNum, orderSn: x.orderSn, motivo: `Mercado Livre: ${x.motivo}` });
         if (r.resultado) { arquivosPedido.push({ canal: 'Mercado Livre', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
       } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Mercado Livre: ${e?.message || e}` }); }
+    }
+    for (const m of manuais) {
+      try {
+        const r = await etiquetaPedidoManual(m.id, m.pedidoNum);
+        arquivosPedido.push({ canal: 'Manual', pedidoNum: r.pedidoNum, pdfBase64: r.pdf.toString('base64'), total: 1 });
+        avisos.push(...r.avisos);
+      } catch (e: any) { falhas.push({ pedidoNum: m.pedidoNum, orderSn: m.id, motivo: `Manual: ${e?.message || e}` }); }
     }
     const arquivos = arquivosPedido;
 
