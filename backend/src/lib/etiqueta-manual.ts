@@ -46,7 +46,7 @@ async function etiquetaDoMelhorEnvio(p: { chave?: string; nfNumero?: string; doc
   try {
     if (!(await conectadoME())) return nada;
     const envio = await acharEnvioME(p);
-    if (!envio) { avisos.push(`Pedido ${pedidoNum}: nao achei etiqueta comprada no Melhor Envio - saiu a nossa etiqueta de endereco.`); return nada; }
+    if (!envio) return nada; // sem frete comprado la: sai a nossa etiqueta, sem mensagem
     try {
       const arquivo = await arquivoEtiquetaME(String(envio.id), 'jpeg');
       if (arquivo.subarray(0, 4).toString('latin1') === '%PDF') return { ...nada, pdf: arquivo };
