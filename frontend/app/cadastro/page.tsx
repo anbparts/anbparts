@@ -2109,11 +2109,6 @@ export default function CadastroPage() {
       });
       const d = await resp.json();
       if (!d.ok) throw new Error(d.error || 'Erro');
-      alert(d.restrita
-        ? `✓ ${d.pecasCriadas?.length || 0} peça(s) registrada(s) em Prejuízo (Peça Restrita - Sem Revenda)!`
-        : d.sucata
-        ? `✓ ${d.pecasCriadas?.length || 0} peça(s) lançada(s) como Sucata!`
-        : `✓ ${d.pecasCriadas?.length || 0} peça(s) lançada(s) no estoque!`);
       setModalFinalizar(false); await loadCadastros();
     } catch (e: any) { alert(e.message); }
     setConfirmando(false);

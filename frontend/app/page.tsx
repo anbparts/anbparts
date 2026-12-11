@@ -538,7 +538,8 @@ export default function DashboardPage() {
   const ticketPorPeca = (valor: number) => (Number(totaisVendasMes.totalItens) > 0 ? fmt(Number(valor) / Number(totaisVendasMes.totalItens)) : fmt(0));
   const cardsVendasMes: Array<{ label: string; value: string; color: string; percentageText?: string | null; subTexto?: string }> = [
     { label: 'Pedidos', value: String(totaisVendasMes.totalPedidos), color: 'var(--ink)', percentageText: null },
-    { label: 'Itens', value: String(totaisVendasMes.totalItens), color: 'var(--ink)', percentageText: null },
+    // Media de itens vendidos por dia: itens do mes / dias corridos ate hoje.
+    { label: 'Itens', value: String(totaisVendasMes.totalItens), color: 'var(--ink)', percentageText: null, subTexto: `Média Dias: ${(Number(totaisVendasMes.totalItens || 0) / new Date().getDate()).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}` },
     { label: 'Preco ML', value: fmt(totaisVendasMes.precoML), color: 'var(--blue-500)', percentageText: null, subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.precoML)}` },
     {
       label: 'Taxas',
