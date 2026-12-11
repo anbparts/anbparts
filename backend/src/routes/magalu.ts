@@ -162,6 +162,7 @@ const MAGALU_SCOPES_LIST = [
   'open:portfolio-categories-seller:read',
   'open:portfolio-categories-channel:read',
   'open:trace:read',
+  'open:smart-label:write', // etiqueta de transporte Magalog (Smart Label)
 ];
 const MAGALU_SCOPES = MAGALU_SCOPES_LIST.join(' ');
 

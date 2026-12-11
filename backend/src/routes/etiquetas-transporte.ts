@@ -143,32 +143,45 @@ etiquetasTransporteRouter.get('/log/:id/:parte', async (req, res) => {
   } catch (e: any) { res.status(500).json({ ok: false, error: String(e?.message || e) }); }
 });
 
-// POST /etiquetas-transporte/magalu/diagnostico { codigoPedido?, deliveryId?, corpoEtiqueta? }
-// Explora a API do Magalu SEM gerar nada alem do que for pedido: le o pedido, lista entregas e (opcional) chama
-// POST /seller/v1/logistics/shipping-labels com o corpo informado. Devolve as respostas CRUAS (status, tipo, trecho do corpo).
-// Servira para descobrir o formato real (campos do pedido -> id da entrega, corpo da etiqueta, PDF/ZPL) antes de implementar.
-etiquetasTransporteRouter.post('/magalu/diagnostico', async (req, res) => {
-  const resumo = async (path: string, init?: { method?: string; body?: any }) => {
-    try {
-      const r = await magaluReqBruto(path, init);
-      const ehTexto = /json|text|xml/i.test(r.contentType);
-      return {
-        path, metodo: init?.method || 'GET', status: r.status, contentType: r.contentType, bytes: r.buffer.length,
-        corpo: ehTexto ? r.buffer.toString('utf8').slice(0, 6000) : undefined,
-        inicioBinario: ehTexto ? undefined : r.buffer.subarray(0, 16).toString('latin1'),
-      };
-    } catch (e: any) { return { path, erro: String(e?.message || e) }; }
-  };
+// GET /etiquetas-transporte/magalu/diagnostico?pedido=683 (sem ?pedido usa o ultimo pedido Magalu)
+// So LEITURA: mostra a entrega como o Magalu devolve (sem os dados do comprador), para achar os codigos que a Smart Label pede,
+// e chama a Smart Label com corpo VAZIO (nao gera etiqueta) so para ver se a permissao esta liberada.
+const DADOS_DO_COMPRADOR = /^(customer|buyer|recipient|receiver|contact|contacts|phone|phones|email|document|documents|address|addresses|billing)$/i;
+const semComprador = (v: any): any => {
+  if (Array.isArray(v)) return v.map(semComprador);
+  if (!v || typeof v !== 'object') return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, DADOS_DO_COMPRADOR.test(k) ? '(oculto)' : semComprador(x)]));
+};
+etiquetasTransporteRouter.get('/magalu/diagnostico', async (req, res) => {
   try {
-    const codigo = String(req.body?.codigoPedido || '').trim();
-    const deliveryId = String(req.body?.deliveryId || '').trim();
-    const out: any = { passos: [] };
-    if (codigo) {
-      out.passos.push(await resumo(`/seller/v1/orders/${encodeURIComponent(codigo)}`));
-      out.passos.push(await resumo(`/seller/v1/deliveries?order_id=${encodeURIComponent(codigo)}`));
-    }
-    out.passos.push(await resumo('/seller/v1/logistics/shipping-labels', { method: 'POST', body: req.body?.corpoEtiqueta ?? (deliveryId ? { deliveries: [{ id: deliveryId }] } : {}) }));
-    res.json({ ok: true, ...out });
+    const numero = String(req.query.pedido || '').trim();
+    const rows = await prisma.$queryRawUnsafe<Array<{ id: string; numero: string | null; numeroLoja: string | null }>>(
+      numero
+        ? `SELECT "id"::text AS id, "numero", "numeroLoja" FROM "BlingPedido" WHERE "numero"::text = $1`
+        : `SELECT "id"::text AS id, "numero", "numeroLoja" FROM "BlingPedido" WHERE "canal" ILIKE '%magalu%' ORDER BY "id" DESC`,
+      ...(numero ? [numero] : []),
+    );
+    const pedido = rows[0];
+    if (!pedido) return res.status(404).json({ ok: false, error: 'Pedido Magalu nao encontrado.' });
+    const codigo = await numeroLojaDoPedido(pedido.id, pedido.numeroLoja);
+
+    const chamar = async (path: string, init?: { method?: string; body?: any; hostOverride?: string }) => {
+      try {
+        const r = await magaluReqBruto(path, init);
+        const texto = r.buffer.toString('utf8');
+        let corpo: any = texto.slice(0, 3000);
+        try { corpo = semComprador(JSON.parse(texto)); } catch { /* nao e JSON */ }
+        return { status: r.status, corpo };
+      } catch (e: any) { return { erro: String(e?.message || e) }; }
+    };
+
+    res.json({
+      ok: true,
+      pedido: pedido.numero,
+      codigoMagalu: codigo,
+      pedidoMagalu: codigo ? await chamar(`/seller/v1/orders/${encodeURIComponent(codigo)}`) : null,
+      smartLabelPermissao: await chamar('/logistic/smart-label/v1/labels/generate', { method: 'POST', body: {}, hostOverride: 'https://services.magalu.com' }),
+    });
   } catch (e: any) {
     res.status(502).json({ ok: false, error: String(e?.message || e) });
   }

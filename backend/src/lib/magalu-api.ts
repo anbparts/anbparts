@@ -138,17 +138,20 @@ export async function magaluReq(path: string, init?: { method?: string; body?: a
     // aparecia "Magalu 422". Inclui o corpo (truncado) pra apontar exatamente qual campo reprovou.
     const texto = payload?.error_description || payload?.message || payload?.error;
     const corpo = Object.keys(payload || {}).length ? JSON.stringify(payload).slice(0, 900) : '';
-    throw new Error(`Magalu ${response.status}${texto ? `: ${texto}` : ''}${corpo ? ` | ${corpo}` : ''}`);
+    // codigo de rastreio da resposta (quando o Magalu manda), pra citar em chamado
+    const rastreio = ['x-request-id', 'x-trace-id', 'x-correlation-id', 'x-b3-traceid', 'traceparent', 'x-kong-request-id']
+      .map((h) => (response.headers.get(h) ? `${h}=${response.headers.get(h)}` : '')).filter(Boolean).join(' ');
+    throw new Error(`Magalu ${response.status}${texto ? `: ${texto}` : ''}${corpo ? ` | ${corpo}` : ''}${rastreio ? ` | rastreio: ${rastreio}` : ''}`);
   }
   return payload;
 }
 
 // Como magaluReq, mas devolve status + corpo BRUTO sem lancar erro (para diagnostico e arquivos binarios como etiqueta).
-export async function magaluReqBruto(path: string, init?: { method?: string; body?: any }): Promise<{ status: number; contentType: string; buffer: Buffer }> {
+export async function magaluReqBruto(path: string, init?: { method?: string; body?: any; hostOverride?: string }): Promise<{ status: number; contentType: string; buffer: Buffer }> {
   let config = await getMagaluConfig();
   if (!config.accessToken) throw new Error('Magalu nao autorizado. Conecte em Configuracao.');
   if (config.expiresAt && new Date(config.expiresAt).getTime() < Date.now() + 60_000) { await magaluRefreshToken(); config = await getMagaluConfig(); }
-  const doRequest = (token: string) => fetch(`${getApiHost(config.environment)}${path}`, {
+  const doRequest = (token: string) => fetch(`${init?.hostOverride || getApiHost(config.environment)}${path}`, {
     method: init?.method || 'GET',
     headers: { 'Content-Type': 'application/json', Accept: '*/*', Authorization: `Bearer ${token}` },
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -330,7 +333,8 @@ async function magaluSetPriceUma(sku: string, precoReais: number) {
       // PATCH com o mesmo valor ja salvo tambem devolve 409 — nesse caso ja esta atualizado.
       return magaluReq(path, { method: 'PATCH', body }).catch((e2: any) => { if (/409/.test(String(e2?.message))) return { ok: true, semAlteracao: true }; throw e2; });
     }
-    throw e;
+    // diagnostico: o que foi enviado e quando, pra comparar com o formato do Magalu e anexar em chamado
+    throw new Error(`${e?.message || e} | enviado: POST ${path} ${JSON.stringify(body)} | em ${new Date().toISOString()}`);
   }
 }
 
