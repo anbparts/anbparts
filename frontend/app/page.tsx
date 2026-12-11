@@ -536,31 +536,32 @@ export default function DashboardPage() {
   };
 
   const ticketPorPeca = (valor: number) => (Number(totaisVendasMes.totalItens) > 0 ? fmt(Number(valor) / Number(totaisVendasMes.totalItens)) : fmt(0));
-  const cardsVendasMes: Array<{ label: string; value: string; color: string; percentageText?: string | null; subTexto?: string }> = [
+  const mediaPorDia = (valor: number) => `Média Dias: ${fmt(Number(valor || 0) / new Date().getDate())}`;
+  const cardsVendasMes: Array<{ label: string; value: string; color: string; percentageText?: string | null; subTexto?: string; mediaDias?: string }> = [
     { label: 'Pedidos', value: String(totaisVendasMes.totalPedidos), color: 'var(--ink)', percentageText: null },
     // Media de itens vendidos por dia: itens do mes / dias corridos ate hoje.
     { label: 'Itens', value: String(totaisVendasMes.totalItens), color: 'var(--ink)', percentageText: null, subTexto: `Média Dias: ${(Number(totaisVendasMes.totalItens || 0) / new Date().getDate()).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}` },
-    { label: 'Preco ML', value: fmt(totaisVendasMes.precoML), color: 'var(--blue-500)', percentageText: null, subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.precoML)}` },
+    { label: 'Preco ML', value: fmt(totaisVendasMes.precoML), color: 'var(--blue-500)', percentageText: null, subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.precoML)}`, mediaDias: mediaPorDia(totaisVendasMes.precoML) },
     {
       label: 'Taxas',
       value: fmt(totaisVendasMes.valorTaxas),
       color: 'var(--amber)',
       percentageText: `% Preco Venda: ${fmtShareOfPriceML(totaisVendasMes.valorTaxas, totaisVendasMes.precoML)}`,
-      subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.valorTaxas)}`,
+      subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.valorTaxas)}`, mediaDias: mediaPorDia(totaisVendasMes.valorTaxas),
     },
     {
       label: 'Frete',
       value: fmt(totaisVendasMes.valorFrete),
       color: 'var(--ink)',
       percentageText: `% Preco Venda: ${fmtShareOfPriceML(totaisVendasMes.valorFrete, totaisVendasMes.precoML)}`,
-      subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.valorFrete)}`,
+      subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.valorFrete)}`, mediaDias: mediaPorDia(totaisVendasMes.valorFrete),
     },
     {
       label: 'Receita liquida',
       value: fmt(totaisVendasMes.valorLiq),
       color: 'var(--sage)',
       percentageText: `% Preco Venda: ${fmtShareOfPriceML(totaisVendasMes.valorLiq, totaisVendasMes.precoML)}`,
-      subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.valorLiq)}`,
+      subTexto: `Ticket medio por peca: ${ticketPorPeca(totaisVendasMes.valorLiq)}`, mediaDias: mediaPorDia(totaisVendasMes.valorLiq),
     },
   ];
 
@@ -730,6 +731,9 @@ export default function DashboardPage() {
                 ) : (
                   <div style={getSubStyle()}>Periodo automatico do mes corrente.</div>
                 )}
+                {card.mediaDias ? (
+                  <div style={{ ...getSubStyle(), marginTop: 2, ...sensitiveMaskStyle(ocultarValores) }}>{card.mediaDias}</div>
+                ) : null}
               </div>
             ))}
           </div>
