@@ -8,6 +8,7 @@ import PDFDocument from 'pdfkit';
 import { shopeeReq, shopeeReqArquivo } from './shopee-api';
 import { registrarEtiquetaTransporte } from './etiqueta-transporte-log';
 import { mercadoLivreReq, mercadoLivreReqArquivo } from './mercado-livre';
+import { magaluReqBruto } from './magalu-api';
 
 const MM = (mm: number) => mm * (72 / 25.4);
 const PAGE_W = MM(100);
@@ -348,4 +349,48 @@ export async function etiquetaMercadoLivre(refs: string[]): Promise<{ resultado:
   }
   await registrarEtiquetaTransporte({ canal: 'Mercado Livre', referencias: Array.from(envios.values()), tipoDocumento: 'ML_PDF', formatoOrigem: 'pdf', bruto: arq.buffer, brutoNome: 'ml.pdf', pdf: arq.buffer, detalhes: { envios: Array.from(envios.entries()), avisos, falhas } });
   return { resultado: { pdf: arq.buffer, formatoOrigem: 'pdf', tipoDocumento: 'ML_PDF', avisos }, falhas };
+}
+
+// ---------- Magalu ----------
+// POST /seller/v1/logistics/shipping-labels { channel, deliveries:[{id, branch}], label:{format,type} } -> link assinado do arquivo.
+// Pede PDF "summary" (etiqueta + DANFE resumida): volta uma folha A4 com as duas lado a lado; o frontend recorta em 2 paginas 100x150.
+async function magaluJson(path: string, init?: { method?: string; body?: any }): Promise<any> {
+  const r = await magaluReqBruto(path, init);
+  const texto = r.buffer.toString('utf8');
+  if (r.status < 200 || r.status >= 300) throw new Error(`Magalu ${r.status}: ${texto.slice(0, 600)}`);
+  return JSON.parse(texto);
+}
+
+const acharLink = (v: any): string => {
+  if (!v || typeof v !== 'object') return '';
+  if (typeof v.signed_url === 'string') return v.signed_url;
+  for (const x of Object.values(v)) { const url = acharLink(x); if (url) return url; }
+  return '';
+};
+
+export async function etiquetaMagalu(codigoPedido: string): Promise<{ pdf: Buffer }> {
+  const pedido = await magaluJson(`/seller/v1/orders/${encodeURIComponent(codigoPedido)}`);
+  const entregas = (Array.isArray(pedido?.deliveries) ? pedido.deliveries : []).filter((d: any) => d?.id && !/cancel/i.test(String(d.status || '')));
+  if (!pedido?.channel?.id || !entregas.length) throw new Error('pedido sem entrega disponivel no Magalu');
+
+  const corpo = {
+    channel: { id: pedido.channel.id },
+    deliveries: entregas.map((d: any) => ({
+      id: d.id,
+      ...(d.branch?.external_id ? { branch: { external_id: String(d.branch.external_id), name: String(d.branch.name || '') } } : {}),
+    })),
+    label: { format: 'pdf', type: 'summary' },
+  };
+  const resposta = await magaluJson('/seller/v1/logistics/shipping-labels', { method: 'POST', body: corpo });
+  const link = acharLink(resposta);
+  if (!link) throw new Error(`o Magalu nao devolveu o link da etiqueta: ${JSON.stringify(resposta).slice(0, 400)}`);
+
+  const arquivo = await fetch(link);
+  if (!arquivo.ok) throw new Error(`nao consegui baixar a etiqueta (${arquivo.status})`);
+  const bruto = Buffer.from(await arquivo.arrayBuffer());
+  const arquivos: Arquivo[] = ehZip(bruto) ? lerZip(bruto) : [{ nome: 'magalu.pdf', dados: bruto }];
+  const pdf = arquivos.find((a) => ehPdf(a.dados))?.dados;
+  await registrarEtiquetaTransporte({ canal: 'Magalu', referencias: entregas.map((d: any) => String(d.id)), tipoDocumento: 'MAGALU_PDF', formatoOrigem: 'pdf', bruto, brutoNome: ehZip(bruto) ? 'magalu.zip' : 'magalu.pdf', pdf: pdf || bruto, detalhes: { pedido: codigoPedido } });
+  if (!pdf) throw new Error('o arquivo devolvido pelo Magalu nao e um PDF');
+  return { pdf };
 }

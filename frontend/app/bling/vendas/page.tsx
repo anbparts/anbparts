@@ -876,6 +876,30 @@ export default function VendasBlingPage() {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
+  // O Magalu devolve uma folha A4 com a etiqueta na metade esquerda e a DANFE resumida na direita: recorta em 2 paginas 100x150 mm
+  // (recorte vetorial, os codigos de barras continuam nitidos). Se a folha vier em outro formato, fica como veio.
+  async function recortarEtiquetaMagalu(bytes: Uint8Array): Promise<Uint8Array> {
+    const { PDFDocument } = await import('pdf-lib');
+    const origem = await PDFDocument.load(bytes);
+    const A4 = (p: any) => Math.abs(p.getWidth() - 595) < 5 && Math.abs(p.getHeight() - 842) < 5;
+    if (!origem.getPages().every(A4)) return bytes;
+    const final = await PDFDocument.create();
+    const L = 283.46; const A = 425.2; const margem = 6;
+    const paginas = origem.getPages();
+    for (let i = 0; i < paginas.length; i++) {
+      const w = paginas[i].getWidth(); const h = paginas[i].getHeight();
+      // fracoes da folha: [esquerda, direita]; a altura usada e' a metade de cima
+      const metades = [[28 / 920, 446 / 920], [469 / 920, 906 / 920]];
+      for (let m = 0; m < metades.length; m++) {
+        const recorte = await final.embedPage(paginas[i], { left: w * metades[m][0], right: w * metades[m][1], top: h * (1 - 15 / 1300), bottom: h * (1 - 650 / 1300) });
+        const escala = Math.min((L - margem * 2) / recorte.width, (A - margem * 2) / recorte.height);
+        const larg = recorte.width * escala; const alt = recorte.height * escala;
+        final.addPage([L, A]).drawPage(recorte, { x: (L - larg) / 2, y: (A - alt) / 2, width: larg, height: alt });
+      }
+    }
+    return final.save();
+  }
+
   // Junta as etiquetas de todos os marketplaces num PDF so, cada pagina no tamanho original, na ordem da lista.
   // Se algum arquivo nao puder ser juntado, devolve ele para ser salvo separado.
   async function juntarEtiquetas<T extends { pdfBase64: string }>(arquivos: T[], bytesDe: (b64: string) => Uint8Array): Promise<T[]> {
@@ -930,6 +954,15 @@ export default function VendasBlingPage() {
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         return bytes;
       };
+      for (let i = 0; i < arquivos.length; i++) {
+        if (arquivos[i].canal !== 'Magalu') continue;
+        try {
+          const recortado = await recortarEtiquetaMagalu(bytesDe(arquivos[i].pdfBase64));
+          let bin = '';
+          for (let k = 0; k < recortado.length; k++) bin += String.fromCharCode(recortado[k]);
+          arquivos[i] = { ...arquivos[i], pdfBase64: btoa(bin) };
+        } catch { /* nao deu para recortar: segue a folha como o Magalu mandou */ }
+      }
       let individuais = arquivos;
       if (unico) {
         const posicao = (arq: { pedidoNum?: string }) => {
