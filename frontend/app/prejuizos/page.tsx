@@ -224,6 +224,8 @@ export default function PrejuizosPage() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [editRow, setEditRow] = useState<any>(null);
+  const [selecionados, setSelecionados] = useState<number[]>([]);
+  const [enviandoSucata, setEnviandoSucata] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [filters, setFilters] = useState({
     idPeca: '',
@@ -270,6 +272,36 @@ export default function PrejuizosPage() {
   const safePage = Math.min(page, totalPages);
   const pagedRows = filteredRows.slice((safePage - 1) * perPage, safePage * perPage);
 
+  // So entra na selecao quem tem peca vinculada e ainda nao foi para a Sucata.
+  const podeIrParaSucata = (row: any) => Boolean(row.idPeca) && !row.sucata;
+  const idsDaPagina: number[] = pagedRows.filter(podeIrParaSucata).map((row) => row.id);
+  const paginaToda = idsDaPagina.length > 0 && idsDaPagina.every((id) => selecionados.includes(id));
+  const alternar = (id: number) => setSelecionados((atual) => (atual.includes(id) ? atual.filter((x) => x !== id) : [...atual, id]));
+  const alternarPagina = () => setSelecionados((atual) => (paginaToda
+    ? atual.filter((id) => !idsDaPagina.includes(id))
+    : [...atual, ...idsDaPagina.filter((id) => !atual.includes(id))]));
+
+  async function enviarParaSucata() {
+    if (!selecionados.length) return;
+    if (!confirm(`Enviar ${selecionados.length} peca(s) para a Sucata? O prejuizo continua registrado.`)) return;
+    setEnviandoSucata(true);
+    try {
+      await api.financeiro.prejuizos.enviarSucata(selecionados);
+      setSelecionados([]);
+      await load();
+    } catch (error: any) {
+      alert(error?.message || 'Erro ao enviar para a Sucata');
+    } finally {
+      setEnviandoSucata(false);
+    }
+  }
+
+  const marcaSucata = (row: any) => (row.sucata ? (
+    <span style={{ display: 'inline-block', marginTop: 4, padding: '2px 7px', borderRadius: 20, border: '1px solid #fcd34d', background: '#fffbeb', color: '#92400e', fontSize: 10.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
+      {row.sucataVendida ? 'Vendida como sucata' : 'Na Sucata'}
+    </span>
+  ) : null);
+
   const totalValor = filteredRows.reduce((sum, row) => sum + (Number(row.valor) || 0), 0);
   const totalFrete = filteredRows.reduce((sum, row) => sum + (Number(row.frete) || 0), 0);
   const total = totalValor + totalFrete;
@@ -296,7 +328,10 @@ export default function PrejuizosPage() {
     setBusyId(row.id);
     try {
       await api.financeiro.prejuizos.delete(row.id);
+      setSelecionados((atual) => atual.filter((id) => id !== row.id));
       await load();
+    } catch (error: any) {
+      alert(error?.message || 'Erro ao reativar a peca');
     } finally {
       setBusyId(null);
     }
@@ -385,8 +420,13 @@ export default function PrejuizosPage() {
         ) : null}
 
         <div data-company-sensitive-ignore="1" style={{ background: 'var(--white)', border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden' }}>
-          <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', fontSize: 14, fontWeight: 600, color: 'var(--gray-800)' }}>
-            Relatorio de prejuizos <span style={{ fontSize: 12, color: 'var(--gray-400)', fontWeight: 400 }}>- {filteredRows.length}</span>
+          <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--gray-800)' }}>
+              Relatorio de prejuizos <span style={{ fontSize: 12, color: 'var(--gray-400)', fontWeight: 400 }}>- {filteredRows.length}</span>
+            </div>
+            <button onClick={enviarParaSucata} disabled={!selecionados.length || enviandoSucata} style={{ border: '1px solid #fcd34d', background: '#fffbeb', color: '#92400e', borderRadius: 7, padding: '8px 12px', fontSize: 12, fontWeight: 600, cursor: selecionados.length ? 'pointer' : 'not-allowed', opacity: selecionados.length ? 1 : 0.5 }}>
+              {enviandoSucata ? 'Enviando...' : `Enviar para Sucata${selecionados.length ? ` (${selecionados.length})` : ''}`}
+            </button>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: isPhone ? '1fr' : isCompact ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fit, minmax(180px, max-content))', gap: 10, padding: '14px 18px', borderBottom: '1px solid var(--border)', background: '#fcfcfd' }}>
@@ -433,9 +473,11 @@ export default function PrejuizosPage() {
               {pagedRows.map((row) => (
                 <div key={row.id} style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 14 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
-                    <div>
+                    {podeIrParaSucata(row) ? <input type="checkbox" checked={selecionados.includes(row.id)} onChange={() => alternar(row.id)} style={{ cursor: 'pointer', marginTop: 2 }} /> : null}
+                    <div style={{ flex: 1 }}>
                       <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ink)' }}>{row.idPeca || '-'}</div>
                       <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 4 }}>{row.descricaoPeca || row.detalhe}</div>
+                      {marcaSucata(row)}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ink-muted)', fontFamily: 'Geist Mono, monospace' }}>{formatDateBr(row.data)}</div>
                   </div>
@@ -473,7 +515,7 @@ export default function PrejuizosPage() {
                     <button onClick={() => setEditRow(row)} style={{ border: '1px solid var(--border)', background: 'var(--white)', color: 'var(--gray-700)', borderRadius: 7, padding: '8px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
                       Editar
                     </button>
-                    <button onClick={() => reativar(row)} disabled={busyId === row.id} style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: 'var(--blue-500)', borderRadius: 7, padding: '8px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+                    <button hidden={row.sucataVendida} onClick={() => reativar(row)} disabled={busyId === row.id} style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: 'var(--blue-500)', borderRadius: 7, padding: '8px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
                       {busyId === row.id ? '...' : row.idPeca ? 'Reativar' : 'Excluir'}
                     </button>
                   </div>
@@ -482,23 +524,28 @@ export default function PrejuizosPage() {
               {!filteredRows.length && <div style={{ padding: 20, textAlign: 'center', color: 'var(--gray-400)', fontSize: 13 }}>Nenhum prejuizo encontrado com os filtros atuais</div>}
             </div>
           ) : (
-            <div style={{ overflowX: 'hidden' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, tableLayout: 'fixed' }}>
+            <div style={{ overflowX: 'auto' }}>
+              {/* Colunas fixas enxutas + largura mínima da tabela: em tela menor a coluna "Peça" mantém ~230px (rola na horizontal em vez de espremer a descrição) */}
+              <table style={{ width: '100%', minWidth: 1216, borderCollapse: 'collapse', fontSize: 13, tableLayout: 'fixed' }}>
                 <colgroup>
-                  <col style={{ width: '88px' }} />
-                  <col style={{ width: '68px' }} />
-                  <col style={{ width: '74px' }} />
-                  <col style={{ width: '96px' }} />
-                  <col />
-                  <col style={{ width: '190px' }} />
-                  <col style={{ width: '150px' }} />
-                  <col style={{ width: '96px' }} />
+                  <col style={{ width: '36px' }} />
                   <col style={{ width: '82px' }} />
-                  <col style={{ width: '98px' }} />
-                  <col style={{ width: '116px' }} />
+                  <col style={{ width: '62px' }} />
+                  <col style={{ width: '70px' }} />
+                  <col style={{ width: '92px' }} />
+                  <col />
+                  <col style={{ width: '150px' }} />
+                  <col style={{ width: '140px' }} />
+                  <col style={{ width: '88px' }} />
+                  <col style={{ width: '76px' }} />
+                  <col style={{ width: '92px' }} />
+                  <col style={{ width: '100px' }} />
                 </colgroup>
                 <thead style={{ background: 'var(--gray-50)', borderBottom: '1px solid var(--border)' }}>
                   <tr>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>
+                      <input type="checkbox" checked={paginaToda} disabled={!idsDaPagina.length} onChange={alternarPagina} style={{ cursor: 'pointer' }} />
+                    </th>
                     {['Data', 'ID Moto', 'SKU', 'ID Peca', 'Peca', 'Motivo', 'Obs.', 'Valor', 'Frete', 'Total', ''].map((header) => (
                       <th key={header} style={{ padding: '8px 10px', textAlign: ['Valor', 'Frete', 'Total'].includes(header) ? 'right' : 'left', fontFamily: 'Geist Mono, monospace', fontSize: 9.5, letterSpacing: '.6px', textTransform: 'uppercase', color: 'var(--gray-400)', fontWeight: 500, whiteSpace: 'nowrap' }}>{header}</th>
                     ))}
@@ -507,6 +554,9 @@ export default function PrejuizosPage() {
                 <tbody>
                   {pagedRows.map((row) => (
                     <tr key={row.id} style={{ borderBottom: '1px solid var(--gray-100)' }}>
+                      <td style={{ padding: '8px 10px' }}>
+                        {podeIrParaSucata(row) ? <input type="checkbox" checked={selecionados.includes(row.id)} onChange={() => alternar(row.id)} style={{ cursor: 'pointer' }} /> : null}
+                      </td>
                       <td style={{ padding: '8px 10px', fontFamily: 'Geist Mono, monospace', fontSize: 11.5, color: 'var(--gray-500)', whiteSpace: 'nowrap' }}>{formatDateBr(row.data)}</td>
                       <td style={{ padding: '8px 10px', fontFamily: 'Geist Mono, monospace', fontSize: 11.5, color: 'var(--gray-600)', whiteSpace: 'nowrap' }}>{row.idMoto ? `#${row.idMoto}` : '-'}</td>
                       <td style={{ padding: '8px 10px', fontFamily: 'Geist Mono, monospace', fontSize: 11.5, color: 'var(--blue-500)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={row.skuMoto || '-'}>
@@ -516,9 +566,10 @@ export default function PrejuizosPage() {
                         {row.idPeca || '-'}
                       </td>
                       <td style={{ padding: '8px 10px', color: 'var(--gray-700)' }} title={row.descricaoPeca || row.detalhe}>
-                        <div style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.25 }}>
+                        <div style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.25 }}>
                           {row.descricaoPeca || row.detalhe}
                         </div>
+                        {marcaSucata(row)}
                       </td>
                       <td style={{ padding: '8px 10px', color: 'var(--gray-700)' }} title={getMotivoLabel(row.motivo)}>
                         <div style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: 1.25 }}>
@@ -538,7 +589,7 @@ export default function PrejuizosPage() {
                           <button onClick={() => setEditRow(row)} style={{ minWidth: 82, border: '1px solid var(--border)', background: 'var(--white)', color: 'var(--gray-700)', borderRadius: 7, padding: '6px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}>
                             Editar
                           </button>
-                          <button onClick={() => reativar(row)} disabled={busyId === row.id} style={{ minWidth: 82, border: '1px solid #bfdbfe', background: '#eff6ff', color: 'var(--blue-500)', borderRadius: 7, padding: '6px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}>
+                          <button hidden={row.sucataVendida} onClick={() => reativar(row)} disabled={busyId === row.id} style={{ minWidth: 82, border: '1px solid #bfdbfe', background: '#eff6ff', color: 'var(--blue-500)', borderRadius: 7, padding: '6px 10px', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}>
                             {busyId === row.id ? '...' : row.idPeca ? 'Reativar' : 'Excluir'}
                           </button>
                         </div>
@@ -547,7 +598,7 @@ export default function PrejuizosPage() {
                   ))}
                   {!filteredRows.length && (
                     <tr>
-                      <td colSpan={11} style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--gray-400)', fontSize: 13 }}>
+                      <td colSpan={12} style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--gray-400)', fontSize: 13 }}>
                         Nenhum prejuizo encontrado com os filtros atuais
                       </td>
                     </tr>

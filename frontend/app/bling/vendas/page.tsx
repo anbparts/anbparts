@@ -746,6 +746,12 @@ export default function VendasBlingPage() {
     try {
       await baixarSeparacaoPdf(relatorioSeparacao);
       marcarPedidosComoSeparados(relatorioSeparacao.pedidos);
+      // Em seguida oferece as etiquetas dos pedidos do relatorio (todos marcados).
+      const lista = relatorioSeparacao.pedidos.map((p: any) => {
+        const local = pedidosManuais.find((x) => x.pedidoId === p.pedidoId);
+        return { pedidoId: p.pedidoId, pedidoNum: String(p.pedidoNum || local?.pedidoNum || p.pedidoId), cliente: String(p.nomeCliente || local?.nomeCliente || ''), canal: String(p.canal || local?.canal || ''), marcado: true };
+      });
+      setEtiquetasModal(lista);
     } catch (e: any) {
       alert(e?.message || 'Nao foi possivel gerar o PDF agora.');
     }
@@ -857,8 +863,46 @@ export default function VendasBlingPage() {
 
   // Etiqueta de transporte (PDF 100x150 mm p/ impressora termica) dos pedidos selecionados. Shopee e Mercado Livre (1 PDF por pedido, salvo direto em Downloads).
   const [gerandoEtiquetaTransporte, setGerandoEtiquetaTransporte] = useState(false);
-  async function gerarEtiquetaTransporte() {
-    if (!pedidosManuaisSelecionados.length) {
+  const [etiquetasModal, setEtiquetasModal] = useState<{ pedidoId: number; pedidoNum: string; cliente: string; canal: string; marcado: boolean }[] | null>(null);
+
+  function baixarArquivoPdf(bytes: Uint8Array, nome: string) {
+    const url = URL.createObjectURL(new Blob([bytes as any], { type: 'application/pdf' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nome;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  // Junta as etiquetas de todos os marketplaces num PDF so, cada pagina no tamanho original, na ordem da lista.
+  // Se algum arquivo nao puder ser juntado, devolve ele para ser salvo separado.
+  async function juntarEtiquetas<T extends { pdfBase64: string }>(arquivos: T[], bytesDe: (b64: string) => Uint8Array): Promise<T[]> {
+    const { PDFDocument } = await import('pdf-lib');
+    const final = await PDFDocument.create();
+    const separados: T[] = [];
+    for (let i = 0; i < arquivos.length; i++) {
+      try {
+        const origem = await PDFDocument.load(bytesDe(arquivos[i].pdfBase64));
+        const paginas = await final.copyPages(origem, origem.getPageIndices());
+        paginas.forEach((pagina: any) => final.addPage(pagina));
+      } catch {
+        separados.push(arquivos[i]);
+      }
+    }
+    if (final.getPageCount()) {
+      const agora = new Date();
+      const dois = (n: number) => (n < 10 ? `0${n}` : String(n));
+      baixarArquivoPdf(await final.save(), `etiquetas-${agora.getFullYear()}-${dois(agora.getMonth() + 1)}-${dois(agora.getDate())}-${dois(agora.getHours())}${dois(agora.getMinutes())}.pdf`);
+    }
+    return separados;
+  }
+
+  // unico = lista do popup (ids na ordem + numeros dos pedidos): sai 1 arquivo so. Sem ele, 1 PDF por pedido (botao Etiqueta Transporte).
+  async function gerarEtiquetaTransporte(unico?: { ids: number[]; numeros: string[] }) {
+    const idsPedidos = unico ? unico.ids : pedidosManuaisSelecionados;
+    if (!idsPedidos.length) {
       alert('Selecione ao menos um pedido para gerar a etiqueta de transporte.');
       return;
     }
@@ -867,7 +911,7 @@ export default function VendasBlingPage() {
       const response = await fetch(`${API}/etiquetas-transporte/pedidos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pedidoIds: pedidosManuaisSelecionados }),
+        body: JSON.stringify({ pedidoIds: idsPedidos }),
       });
       const data = await parseJsonResponse(response);
       const detalhes = (lista: any[] | undefined, rotulo: string) => (lista && lista.length
@@ -880,22 +924,27 @@ export default function VendasBlingPage() {
       const arquivos: { canal: string; pedidoNum?: string; pdfBase64: string }[] = Array.isArray(data.arquivos) && data.arquivos.length
         ? data.arquivos
         : [{ canal: 'transporte', pdfBase64: String(data.pdfBase64 || '') }];
-      // 1 PDF por pedido, salvo direto na pasta Downloads (sem abrir aba). Pausa curta entre os downloads p/ o navegador nao bloquear.
-      for (let idx = 0; idx < arquivos.length; idx++) {
-        const arq = arquivos[idx];
-        const bin = atob(String(arq.pdfBase64 || ''));
+      const bytesDe = (b64: string) => {
+        const bin = atob(String(b64 || ''));
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-        const a = document.createElement('a');
-        a.href = url;
+        return bytes;
+      };
+      let individuais = arquivos;
+      if (unico) {
+        const posicao = (arq: { pedidoNum?: string }) => {
+          const partes = String(arq.pedidoNum || '').split(/\D+/);
+          const i = unico.numeros.findIndex((n) => partes.indexOf(n) >= 0);
+          return i < 0 ? unico.numeros.length : i;
+        };
+        individuais = await juntarEtiquetas(arquivos.slice().sort((a, b) => posicao(a) - posicao(b)), bytesDe);
+      }
+      // 1 PDF por pedido, salvo direto na pasta Downloads (sem abrir aba). Pausa curta entre os downloads p/ o navegador nao bloquear.
+      for (let idx = 0; idx < individuais.length; idx++) {
+        const arq = individuais[idx];
         const nome = String(arq.pedidoNum || arq.canal || 'transporte').replace(/[^\w.-]+/g, '-');
-        a.download = `etiqueta-${nome}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
-        if (idx < arquivos.length - 1) await new Promise((r) => setTimeout(r, 400));
+        baixarArquivoPdf(bytesDe(arq.pdfBase64), `etiqueta-${nome}.pdf`);
+        if (idx < individuais.length - 1) await new Promise((r) => setTimeout(r, 400));
       }
       const avisos = [...(data.avisos || [])].map((t: string) => `- ${t}`).join('\n');
       const extra = `${detalhes(data.falhas, 'Nao geradas')}${detalhes(data.ignorados, 'Ignorados (outro canal ou sem numero da loja)')}${avisos ? `\n\n${avisos}` : ''}`;
@@ -1296,7 +1345,7 @@ export default function VendasBlingPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={gerarEtiquetaTransporte}
+                  onClick={() => gerarEtiquetaTransporte()}
                   disabled={!pedidosManuaisSelecionados.length || gerandoEtiquetaTransporte}
                   title="Gera o PDF 100x150 mm da etiqueta de transporte dos pedidos selecionados"
                   style={{ ...s.btn, ...phoneButtonStyle, background: '#1f2937', color: '#fff', opacity: (!pedidosManuaisSelecionados.length || gerandoEtiquetaTransporte) ? 0.5 : 1 }}
@@ -1488,6 +1537,46 @@ export default function VendasBlingPage() {
             </div>
           </div>
         )}
+
+        {etiquetasModal && (() => {
+          const marcados = etiquetasModal.filter((p) => p.marcado);
+          const todos = marcados.length === etiquetasModal.length;
+          return (
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100, padding: 16 }}>
+              <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 620, maxHeight: '90vh', padding: 18, boxShadow: '0 20px 60px rgba(0,0,0,0.3)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--gray-800)' }}>Imprimir etiquetas</div>
+                <label style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12.5, color: 'var(--gray-600)', padding: '0 10px', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={todos} onChange={() => setEtiquetasModal(etiquetasModal.map((p) => ({ ...p, marcado: !todos })))} />
+                  Todos ({marcados.length} de {etiquetasModal.length})
+                </label>
+                <div style={{ overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
+                  {etiquetasModal.map((p) => (
+                    <label key={p.pedidoId} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '9px 10px', borderBottom: '1px solid var(--gray-100)', cursor: 'pointer', fontSize: 13 }}>
+                      <input type="checkbox" checked={p.marcado} onChange={() => setEtiquetasModal(etiquetasModal.map((x) => (x.pedidoId === p.pedidoId ? { ...x, marcado: !x.marcado } : x)))} />
+                      <span style={{ fontWeight: 800, color: 'var(--blue-500)', minWidth: 52 }}>#{p.pedidoNum}</span>
+                      <span style={{ flex: 1, color: 'var(--gray-800)' }}>{p.cliente || '—'}</span>
+                      {p.canal ? <CanalBadge canal={p.canal} /> : <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>Manual</span>}
+                    </label>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                  <button type="button" disabled={gerandoEtiquetaTransporte} onClick={() => setEtiquetasModal(null)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Cancelar</button>
+                  <button
+                    type="button"
+                    disabled={!marcados.length || gerandoEtiquetaTransporte}
+                    onClick={async () => {
+                      await gerarEtiquetaTransporte({ ids: marcados.map((p) => p.pedidoId), numeros: marcados.map((p) => p.pedidoNum) });
+                      setEtiquetasModal(null);
+                    }}
+                    style={{ ...s.btn, background: '#0f172a', color: '#fff', opacity: !marcados.length || gerandoEtiquetaTransporte ? 0.6 : 1 }}
+                  >
+                    {gerandoEtiquetaTransporte ? 'Gerando etiquetas...' : `Imprimir etiquetas (${marcados.length})`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {envioModal && (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100, padding: 16 }} onClick={() => setEnvioModal(null)}>

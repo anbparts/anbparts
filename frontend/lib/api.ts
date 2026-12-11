@@ -163,6 +163,7 @@ export const api = {
       list: () => req<any[]>('/financeiro/prejuizos'),
       update: (id: number, data: any) => req<any>(`/financeiro/prejuizos/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
       delete: (id: number) => req<any>(`/financeiro/prejuizos/${id}`, { method: 'DELETE' }),
+      enviarSucata: (ids: number[]) => req<any>('/financeiro/prejuizos/enviar-sucata', { method: 'POST', body: JSON.stringify({ ids }) }),
     },
   },
   configuracoesGerais: {

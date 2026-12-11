@@ -1,5 +1,6 @@
 import { calcularDre, lancamentosDre } from '../lib/dre';
 import { calcularFluxoCaixa, lancamentosFluxo } from '../lib/fluxo-caixa';
+import { garantirTabelaRevisao } from '../lib/pecas-revisao';
 import { GRUPOS_DESPESA, atualizarCategoriaDespesa, contarDespesasPorCategoria, criarCategoriaDespesa, listarCategoriasDespesa } from '../lib/despesa-categorias';
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
@@ -680,8 +681,10 @@ financeiroRouter.get('/prejuizos', async (_req, res, next) => {
               idPeca: true,
               motoId: true,
               descricao: true,
+              disponivel: true,
+              sucata: true,
               moto: { select: { marca: true, modelo: true } },
-            },
+            } as any,
           },
         },
         orderBy: [{ data: 'desc' }, { id: 'desc' }],
@@ -690,8 +693,10 @@ financeiroRouter.get('/prejuizos', async (_req, res, next) => {
     ]);
 
     const skuMotoMap = buildSkuMotoMap(cfg?.prefixos);
-    res.json(rows.map((row) => ({
+    res.json((rows as any[]).map((row) => ({
       ...row,
+      sucata: Boolean(row.peca?.sucata),
+      sucataVendida: Boolean(row.peca?.sucata && !row.peca?.disponivel),
       valor: toNumber(row.valor),
       frete: toNumber(row.frete),
       total: toNumber(row.valor) + toNumber(row.frete),
@@ -706,6 +711,25 @@ financeiroRouter.get('/prejuizos', async (_req, res, next) => {
   }
 });
 
+// Envia pecas em prejuizo para a tela Sucata. O registro de prejuizo CONTINUA (totais e DRE nao mudam) e a peca segue com
+// emPrejuizo = true: fica fora do estoque, do Bling e da baixa automatica. Ao ser vendida por um pedido SUCATA vira venda de sucata.
+financeiroRouter.post('/prejuizos/enviar-sucata', async (req, res, next) => {
+  try {
+    const ids: number[] = (Array.isArray(req.body?.ids) ? req.body.ids : []).map((x: any) => Number(x)).filter((x: number) => Number.isInteger(x) && x > 0);
+    if (!ids.length) return res.status(400).json({ error: 'Selecione ao menos um prejuizo' });
+    const rows = await prisma.prejuizo.findMany({ where: { id: { in: ids } }, select: { pecaId: true } });
+    const pecaIds = rows.map((r) => r.pecaId).filter(Boolean) as number[];
+    const atualizadas = await (prisma as any).peca.updateMany({
+      where: { id: { in: pecaIds }, emPrejuizo: true, sucata: false },
+      data: { sucata: true, disponivel: true, dataVenda: null, blingPedidoId: null, blingPedidoNum: null },
+    });
+    if (!atualizadas.count) return res.status(400).json({ error: 'Nenhuma das pecas selecionadas pode ser enviada para a Sucata' });
+    res.json({ ok: true, enviadas: atualizadas.count });
+  } catch (e) {
+    next(e);
+  }
+});
+
 financeiroRouter.delete('/prejuizos/:id', async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -715,13 +739,24 @@ financeiroRouter.delete('/prejuizos/:id', async (req, res, next) => {
     });
     if (!row) return res.status(404).json({ error: 'Prejuizo nao encontrado' });
 
+    if (row.pecaId) {
+      const p: any = await (prisma as any).peca.findUnique({ where: { id: row.pecaId }, select: { sucata: true, disponivel: true } });
+      if (p?.sucata && !p.disponivel) return res.status(400).json({ error: 'Esta peca ja foi vendida como sucata e nao pode ser reativada' });
+    }
+
+    // Peca que veio de devolucao (tem registro em "Em Revisao") e sai do prejuizo (ex.: voltou do conserto) NAO volta direto ao estoque:
+    // reabre a revisao em Pendencias > Devolucoes, com a etiqueta Detran pendente (a anterior fica baixada/invalida). So volta ao estoque
+    // quando a pendencia for concluida (nova etiqueta + NF de entrada) e, ai, segue para Pendencias > Anuncios.
+    await garantirTabelaRevisao();
+    const veioDeDevolucao = !!row.pecaId && (await prisma.$queryRawUnsafe<any[]>(`SELECT 1 FROM "PecaEmRevisao" WHERE "pecaId" = $1`, row.pecaId)).length > 0;
+
     await prisma.$transaction(async (tx) => {
       await tx.prejuizo.delete({ where: { id } });
       if (row.pecaId) {
         const [peca, cfg] = await Promise.all([
           tx.peca.findUnique({
             where: { id: row.pecaId },
-            select: { id: true, precoML: true },
+            select: { id: true, precoML: true, detranEtiqueta: true },
           }),
           tx.blingConfig.findFirst({
             select: { fretePadrao: true, taxaPadraoPct: true },
@@ -734,11 +769,19 @@ financeiroRouter.delete('/prejuizos/:id', async (req, res, next) => {
         const valorTaxas = roundMoney(precoML * (taxaPct / 100));
         const valorLiq = roundMoney(precoML - valorFrete - valorTaxas);
 
+        if (veioDeDevolucao) {
+          await tx.$executeRawUnsafe(
+            `UPDATE "PecaEmRevisao" SET "status"='em_revisao', "criadoEm"=now(), "revisadaEm"=NULL, "revisadaPor"=NULL, "observacao"='Saiu do prejuizo (voltou do conserto): informe a nova etiqueta Detran e a NF de entrada.', "blingSaida"=true, "blingSaidaEm"=now(), "blingSaidaErro"=NULL, "anuncioStatus"=NULL, "anuncioEm"=NULL, "anuncioRevisadoEm"=NULL, "anuncioRevisadoPor"=NULL, "anuncioObs"=NULL WHERE "pecaId"=$1`,
+            row.pecaId,
+          );
+        }
         await tx.peca.update({
           where: { id: row.pecaId },
           data: {
             emPrejuizo: false,
-            disponivel: true,
+            disponivel: !veioDeDevolucao,
+            ...({ sucata: false } as any), // reativar desfaz tambem o envio para a Sucata
+            ...(veioDeDevolucao && peca?.detranEtiqueta ? { detranEtiqueta: null, detranStatus: null, detranBaixada: false, detranBaixadaAt: null, etiquetaPendente: true } : {}),
             dataVenda: null,
             blingPedidoId: null,
             blingPedidoNum: null,
@@ -783,11 +826,11 @@ financeiroRouter.patch('/prejuizos/:id', async (req, res, next) => {
         },
       });
 
-      if (row.pecaId) {
-        const peca = await tx.peca.findUnique({
-          where: { id: row.pecaId },
-          select: { valorTaxas: true },
-        });
+      // Peca ja vendida como sucata: ajusta so o prejuizo, sem sobrescrever os valores da venda.
+      const peca: any = row.pecaId
+        ? await (tx as any).peca.findUnique({ where: { id: row.pecaId }, select: { valorTaxas: true, sucata: true, disponivel: true } })
+        : null;
+      if (row.pecaId && !(peca?.sucata && !peca?.disponivel)) {
         const valorTaxas = toNumber(peca?.valorTaxas);
         await tx.peca.update({
           where: { id: row.pecaId },
