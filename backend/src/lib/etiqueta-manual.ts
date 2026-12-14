@@ -120,14 +120,21 @@ async function lerRemetente(xml: string) {
 export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: string) {
   const { blingReq } = await import('../routes/bling');
   const avisos: string[] = [];
-  const pedido: any = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data;
+  let pedido: any;
+  try { pedido = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data; }
+  catch (e: any) { throw new Error(`nao consegui ler o pedido no Bling (id ${pedidoId}): ${e?.message || e}`); }
   if (!pedido?.id) throw new Error('Pedido nao encontrado no Bling.');
   const pedidoNum = txt(pedido.numero) || pedidoNumLocal;
 
   const nfId = Number(pedido.notaFiscal?.id || 0);
-  const lida = nfId ? await lerNota(blingReq as any, nfId, avisos) : null;
+  // falha na nota nao impede a etiqueta (o Melhor Envio ainda e' achado pelo documento/CEP do cliente)
+  let lida: Awaited<ReturnType<typeof lerNota>> = null;
+  if (nfId) {
+    try { lida = await lerNota(blingReq as any, nfId, avisos); }
+    catch (e: any) { avisos.push(`Pedido ${pedidoNum}: nao consegui ler a nota fiscal no Bling (id ${nfId}): ${e?.message || e}`); }
+  }
   const nota = lida?.nota || null;
-  if (!nota) avisos.push(`Pedido ${pedidoNum}: ${lida?.motivo || 'sem nota fiscal'} - saiu so a etiqueta de endereco (sem nota, os Correios exigem a DC-e).`);
+  if (!nota) avisos.push(`Pedido ${pedidoNum}: ${lida?.motivo || (nfId ? 'nota fiscal nao lida' : 'sem nota fiscal')} - saiu so a etiqueta de endereco (sem nota, os Correios exigem a DC-e).`);
   else if (!nota.protocolo) avisos.push(`Pedido ${pedidoNum}: a DANFE saiu sem o protocolo de autorizacao (XML indisponivel).`);
 
   const nome = txt(pedido.transporte?.etiqueta?.nome) || txt(pedido.contato?.nome) || nota?.destNome || '';
