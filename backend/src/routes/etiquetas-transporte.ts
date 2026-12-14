@@ -6,7 +6,7 @@ import { prisma } from '../lib/prisma';
 import { listarEtiquetaTransporteLog, lerEtiquetaTransporteLog } from '../lib/etiqueta-transporte-log';
 import { magaluReqBruto } from '../lib/magalu-api';
 import { diagnosticoEtiquetaShopee, etiquetaMagalu, etiquetaMercadoLivre, etiquetaShopee } from '../lib/etiqueta-transporte';
-import { etiquetaPedidoManual } from '../lib/etiqueta-manual';
+import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-manual';
 
 export const etiquetasTransporteRouter = Router();
 
@@ -98,6 +98,11 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     }
     for (const m of manuais) {
       try {
+        // ML com frete nosso: primeiro o que ja esta no Melhor Envio; o Bling so e' consultado se nao houver nada la
+        if (m.origem) {
+          const me = await etiquetaSoMelhorEnvio(m.id, m.pedidoNum, avisos);
+          if (me) { me.pdfs.forEach((a) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: 1 })); continue; }
+        }
         const r = await etiquetaPedidoManual(m.id, m.pedidoNum);
         r.pdfs.forEach((a, i) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: i === 0 ? 1 : 0 }));
         avisos.push(...r.avisos);

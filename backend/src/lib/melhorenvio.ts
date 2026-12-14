@@ -141,6 +141,8 @@ export async function acharEnvioME(p: { chave?: string; nfNumero?: string; docum
       ...ok.filter((o) => mesmoNumero(o) && (mesmoCliente(o) || mesmoCep(o))),
       // sem NF informada no envio: cliente + CEP (envio com NF diferente nao serve)
       ...ok.filter((o) => !digitos(o?.invoice?.key) && !Number(o?.invoice?.number) && mesmoCep(o) && (!documento || mesmoCliente(o))),
+      // pedido sem NF conhecida no Bling: a NF do envio nao tem com o que comparar, vale cliente + CEP
+      ...ok.filter((o) => !p.chave && !p.nfNumero && mesmoCep(o) && mesmoCliente(o)),
     ]));
   };
   if (documento) {
@@ -149,6 +151,31 @@ export async function acharEnvioME(p: { chave?: string; nfNumero?: string; docum
   }
   const recentes = [...lista(await meJson('/api/v2/me/orders?status=released')), ...lista(await meJson('/api/v2/me/orders?status=posted'))];
   return primeiroValido(escolher(recentes));
+}
+
+// Procura o envio so com o que ja esta gravado aqui (nome, CEP e data do pedido), sem consultar o Bling.
+// Vale o envio do mesmo CEP criado a partir do dia do pedido (o nome desempata); sem CEP batendo, so o nome completo igual.
+const semAcento = (v: any) => txt(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+export async function acharEnvioMEPorCliente(p: { nome?: string; cep?: string; desde?: string }) {
+  const nome = semAcento(p.nome);
+  const cep = digitos(p.cep);
+  if (!nome && cep.length !== 8) return null;
+  const paginas = await Promise.all([
+    '/api/v2/me/orders?status=released', '/api/v2/me/orders?status=posted', '/api/v2/me/orders',
+    ...(nome ? [`/api/v2/me/orders/search?q=${encodeURIComponent(txt(p.nome))}`] : []),
+  ].map((c) => meJson(c).then(lista).catch(() => [] as any[])));
+  const vistos = new Map<string, any>();
+  for (const o of paginas.flat()) if (o?.id) vistos.set(String(o.id), o);
+  const ok = Array.from(vistos.values())
+    .filter((o) => !descartado(o) && (!p.desde || txt(o?.created_at).slice(0, 10) >= p.desde))
+    .sort(maisNovo);
+  const doCep = ok.filter((o) => cep.length === 8 && digitos(o?.to?.postal_code) === cep);
+  const primeiroNome = (v: any) => semAcento(v).split(' ')[0];
+  const comNome = doCep.filter((o) => !!nome && primeiroNome(o?.to?.name) === primeiroNome(nome));
+  const candidatos = comNome.length ? comNome
+    : doCep.length === 1 ? doCep
+    : ok.filter((o) => !!nome && semAcento(o?.to?.name) === nome);
+  return primeiroValido(candidatos);
 }
 
 // Arquivo da etiqueta ja gerada. A API responde o arquivo direto ou um link para ele.

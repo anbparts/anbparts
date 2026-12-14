@@ -3,7 +3,7 @@
 // Endereco do destinatario: entrega do pedido -> destinatario da NF -> cadastro do contato no Bling.
 import { prisma } from './prisma';
 import { getConfiguracaoGeral } from './configuracoes-gerais';
-import { acharEnvioME, arquivoEtiquetaME, conectadoME } from './melhorenvio';
+import { acharEnvioME, acharEnvioMEPorCliente, arquivoEtiquetaME, conectadoME } from './melhorenvio';
 import { DadosNota, Endereco, formatarCep, gerarPdfEtiquetaManual, linhasRemetente } from './etiqueta-manual-pdf';
 
 const txt = (v: any) => String(v ?? '').trim();
@@ -40,6 +40,39 @@ async function aparar(imagem: Buffer): Promise<Buffer> {
   } catch { return imagem; }
 }
 
+// Arquivo do envio: jpeg (cabe na 100x150); se nao vier, o PDF original.
+async function baixarDoMelhorEnvio(id: string) {
+  const nada = { imagem: null as Buffer | null, pdf: null as Buffer | null };
+  try {
+    const arquivo = await arquivoEtiquetaME(id, 'jpeg');
+    if (arquivo.subarray(0, 4).toString('latin1') === '%PDF') return { ...nada, pdf: arquivo };
+    return { ...nada, imagem: await aparar(arquivo) };
+  } catch {
+    return { ...nada, pdf: await arquivoEtiquetaME(id, 'pdf') };
+  }
+}
+
+// So o Melhor Envio, sem consultar o Bling: usa nome/CEP/data do pedido gravados aqui. null = nao achou la.
+export async function etiquetaSoMelhorEnvio(pedidoId: string, pedidoNum: string, avisos: string[]) {
+  try {
+    if (!(await conectadoME())) return null;
+    const [p] = await prisma.$queryRawUnsafe<Array<{ clienteNome: string | null; entregaCep: string | null; data: string | null }>>(
+      `SELECT "clienteNome", "entregaCep", "data"::text AS data FROM "BlingPedido" WHERE "id" = $1::bigint`, pedidoId,
+    );
+    if (!p) return null;
+    const envio = await acharEnvioMEPorCliente({ nome: txt(p.clienteNome), cep: txt(p.entregaCep), desde: txt(p.data) });
+    if (!envio) return null;
+    const arq = await baixarDoMelhorEnvio(String(envio.id));
+    if (arq.pdf) return { pdfs: [{ nome: pedidoNum, pdf: arq.pdf }] };
+    const vazio = { nome: '', logradouro: '', numero: '', complemento: '', bairro: '', cidade: '', uf: '', cep: '' };
+    const pdf = await gerarPdfEtiquetaManual({ pedidoNum, remetente: { nome: '', linhas: [] }, destinatario: vazio, nota: null, imagemEtiqueta: arq.imagem });
+    return { pdfs: [{ nome: pedidoNum, pdf }] };
+  } catch (e: any) {
+    avisos.push(`Pedido ${pedidoNum}: Melhor Envio - ${e?.message || e}`);
+    return null;
+  }
+}
+
 // Etiqueta comprada no Melhor Envio para este pedido (jpeg; se nao vier, o PDF original). Falha aqui nunca impede a nossa etiqueta.
 async function etiquetaDoMelhorEnvio(p: { chave?: string; nfNumero?: string; documento?: string; cep?: string }, pedidoNum: string, avisos: string[]) {
   const nada = { imagem: null as Buffer | null, pdf: null as Buffer | null };
@@ -47,13 +80,7 @@ async function etiquetaDoMelhorEnvio(p: { chave?: string; nfNumero?: string; doc
     if (!(await conectadoME())) return nada;
     const envio = await acharEnvioME(p);
     if (!envio) return nada; // sem frete comprado la: sai a nossa etiqueta, sem mensagem
-    try {
-      const arquivo = await arquivoEtiquetaME(String(envio.id), 'jpeg');
-      if (arquivo.subarray(0, 4).toString('latin1') === '%PDF') return { ...nada, pdf: arquivo };
-      return { ...nada, imagem: await aparar(arquivo) };
-    } catch {
-      return { ...nada, pdf: await arquivoEtiquetaME(String(envio.id), 'pdf') };
-    }
+    return await baixarDoMelhorEnvio(String(envio.id));
   } catch (e: any) {
     avisos.push(`Pedido ${pedidoNum}: Melhor Envio - ${e?.message || e} (se a etiqueta ainda nao foi gerada, gere no site). Saiu a nossa etiqueta.`);
     return nada;
@@ -126,7 +153,7 @@ export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: str
   if (!pedido?.id) throw new Error('Pedido nao encontrado no Bling.');
   const pedidoNum = txt(pedido.numero) || pedidoNumLocal;
 
-  const nfId = Number(pedido.notaFiscal?.id || 0);
+  const nfId = Math.max(0, Number(pedido.notaFiscal?.id || 0)); // o Bling manda -1 quando nao ha nota
   // falha na nota nao impede a etiqueta (o Melhor Envio ainda e' achado pelo documento/CEP do cliente)
   let lida: Awaited<ReturnType<typeof lerNota>> = null;
   if (nfId) {
