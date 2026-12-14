@@ -39,8 +39,12 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     const ids: string[] = Array.isArray(req.body?.pedidoIds) ? req.body.pedidoIds.map((x: any) => String(Number(x) || '')).filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ ok: false, error: 'Selecione ao menos um pedido.' });
 
-    const rows = await prisma.$queryRawUnsafe<Array<{ id: string; numero: string | null; numeroLoja: string | null; canal: string | null }>>(
-      `SELECT "id"::text AS id, "numero", "numeroLoja", "canal" FROM "BlingPedido" WHERE "id" = ANY($1::bigint[])`, ids,
+    // XML da NF importado na tela (por id do pedido) e "gerar sem DANFE" para o que ficar faltando
+    const xmls: Record<string, string> = req.body?.xmls || {};
+    const semDanfe = !!req.body?.semDanfe;
+
+    const rows = await prisma.$queryRawUnsafe<Array<{ id: string; numero: string | null; numeroLoja: string | null; canal: string | null; clienteNome: string | null }>>(
+      `SELECT "id"::text AS id, "numero", "numeroLoja", "canal", "clienteNome" FROM "BlingPedido" WHERE "id" = ANY($1::bigint[])`, ids,
     );
     const porId = new Map(rows.map((r) => [String(r.id), r]));
 
@@ -74,13 +78,6 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
 
     // 1 PDF por pedido (nao agrupa): cada pedido e' resolvido sozinho no seu marketplace.
     const arquivosPedido: { canal: string; pedidoNum: string; pdfBase64: string; total: number }[] = [];
-    for (const [sn, pedidoNum] of Array.from(shopeePorSn.entries())) {
-      try {
-        const r = await etiquetaShopee([sn]);
-        for (const x of r.falhas) falhas.push({ pedidoNum, orderSn: x.orderSn, motivo: `Shopee: ${x.motivo}` });
-        if (r.resultado) { arquivosPedido.push({ canal: 'Shopee', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
-      } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Shopee: ${e?.message || e}` }); }
-    }
     for (const [sn, pedidoNum] of Array.from(mlPorRef.entries())) {
       try {
         const r = await etiquetaMercadoLivre([sn]);
@@ -90,23 +87,36 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
         if (r.resultado) { arquivosPedido.push({ canal: 'Mercado Livre', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
       } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Mercado Livre: ${e?.message || e}` }); }
     }
+    const precisaXml: { pedidoId: string; pedidoNum: string; cliente: string; motivo: string }[] = [];
+    for (const m of manuais) {
+      const pendente = (motivo: string) => precisaXml.push({ pedidoId: m.id, pedidoNum: m.pedidoNum, cliente: porId.get(m.id)?.clienteNome || '', motivo });
+      try {
+        const xml = xmls[m.id];
+        // ML com frete nosso: primeiro o que ja esta no Melhor Envio; senao, o caminho do manual
+        const r = (m.origem ? await etiquetaSoMelhorEnvio(m.id, m.pedidoNum, avisos, xml) : null) || await etiquetaPedidoManual(m.id, m.pedidoNum, xml);
+        if (r.faltaNota && !semDanfe) { pendente(r.faltaNota); continue; }
+        r.pdfs.forEach((a, i) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: i === 0 ? 1 : 0 }));
+        if ('avisos' in r) avisos.push(...(r as any).avisos.filter((t: string) => !avisos.includes(t)));
+      } catch (e: any) {
+        const msg = String(e?.message || e);
+        if (xmls[m.id] && /XML/.test(msg)) pendente(msg);
+        else falhas.push({ pedidoNum: m.pedidoNum, orderSn: m.id, motivo: `${m.origem || 'Manual'}: ${msg}` });
+      }
+    }
+    // falta nota: a tela pede os XMLs antes de gerar o PDF
+    if (precisaXml.length) return res.json({ ok: true, precisaXml, arquivos: [], total: 0 });
+    for (const [sn, pedidoNum] of Array.from(shopeePorSn.entries())) {
+      try {
+        const r = await etiquetaShopee([sn]);
+        for (const x of r.falhas) falhas.push({ pedidoNum, orderSn: x.orderSn, motivo: `Shopee: ${x.motivo}` });
+        if (r.resultado) { arquivosPedido.push({ canal: 'Shopee', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
+      } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Shopee: ${e?.message || e}` }); }
+    }
     for (const [codigo, pedidoNum] of Array.from(magaluPorCodigo.entries())) {
       try {
         const r = await etiquetaMagalu(codigo);
         arquivosPedido.push({ canal: 'Magalu', pedidoNum, pdfBase64: r.pdf.toString('base64'), total: 1 });
       } catch (e: any) { falhas.push({ pedidoNum, orderSn: codigo, motivo: `Magalu: ${e?.message || e}` }); }
-    }
-    for (const m of manuais) {
-      try {
-        // ML com frete nosso: primeiro o que ja esta no Melhor Envio; o Bling so e' consultado se nao houver nada la
-        if (m.origem) {
-          const me = await etiquetaSoMelhorEnvio(m.id, m.pedidoNum, avisos);
-          if (me) { me.pdfs.forEach((a) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: 1 })); continue; }
-        }
-        const r = await etiquetaPedidoManual(m.id, m.pedidoNum);
-        r.pdfs.forEach((a, i) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: i === 0 ? 1 : 0 }));
-        avisos.push(...r.avisos);
-      } catch (e: any) { falhas.push({ pedidoNum: m.pedidoNum, orderSn: m.id, motivo: `${m.origem || 'Manual'}: ${e?.message || e}` }); }
     }
     const arquivos = arquivosPedido;
 

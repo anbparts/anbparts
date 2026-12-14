@@ -52,8 +52,8 @@ async function baixarDoMelhorEnvio(id: string) {
   }
 }
 
-// So o Melhor Envio, sem consultar o Bling: usa nome/CEP/data do pedido gravados aqui. null = nao achou la.
-export async function etiquetaSoMelhorEnvio(pedidoId: string, pedidoNum: string, avisos: string[]) {
+// Melhor Envio achado so com nome/CEP/data do pedido gravados aqui (null = nao achou la); o Bling so entra para a DANFE.
+export async function etiquetaSoMelhorEnvio(pedidoId: string, pedidoNum: string, avisos: string[], xmlNota?: string) {
   try {
     if (!(await conectadoME())) return null;
     const [p] = await prisma.$queryRawUnsafe<Array<{ clienteNome: string | null; entregaCep: string | null; data: string | null }>>(
@@ -63,11 +63,19 @@ export async function etiquetaSoMelhorEnvio(pedidoId: string, pedidoNum: string,
     const envio = await acharEnvioMEPorCliente({ nome: txt(p.clienteNome), cep: txt(p.entregaCep), desde: txt(p.data) });
     if (!envio) return null;
     const arq = await baixarDoMelhorEnvio(String(envio.id));
-    if (arq.pdf) return { pdfs: [{ nome: pedidoNum, pdf: arq.pdf }] };
+    const { nota, motivo } = xmlNota ? await lerNotaXml(pedidoId, xmlNota) : await notaDoBling(pedidoId, avisos);
+    const faltaNota = nota ? '' : motivo;
     const vazio = { nome: '', logradouro: '', numero: '', complemento: '', bairro: '', cidade: '', uf: '', cep: '' };
-    const pdf = await gerarPdfEtiquetaManual({ pedidoNum, remetente: { nome: '', linhas: [] }, destinatario: vazio, nota: null, imagemEtiqueta: arq.imagem });
-    return { pdfs: [{ nome: pedidoNum, pdf }] };
+    const dados = { pedidoNum, remetente: { nome: '', linhas: [] }, destinatario: vazio, nota };
+    if (arq.pdf) {
+      const pdfs = [{ nome: pedidoNum, pdf: arq.pdf }];
+      if (nota) pdfs.push({ nome: `${pedidoNum}-danfe`, pdf: await gerarPdfEtiquetaManual({ ...dados, somenteDanfe: true }) });
+      return { pdfs, faltaNota };
+    }
+    const pdf = await gerarPdfEtiquetaManual({ ...dados, imagemEtiqueta: arq.imagem });
+    return { pdfs: [{ nome: pedidoNum, pdf }], faltaNota };
   } catch (e: any) {
+    if (xmlNota && /XML/.test(String(e?.message))) throw e; // XML errado volta para a tela
     avisos.push(`Pedido ${pedidoNum}: Melhor Envio - ${e?.message || e}`);
     return null;
   }
@@ -104,6 +112,11 @@ async function lerNota(blingReq: (p: string) => Promise<any>, nfId: number, avis
   const chave = digitos(nf.chaveAcesso) || digitos(campo(prot, 'chNFe'));
   if (!autorizada || chave.length !== 44) return { nota: null as DadosNota | null, xml: '', nf, motivo: `NF ${txt(nf.numero) || nfId} ainda nao autorizada` };
 
+  return { nota: (await montarNota(nf, xml, chave, nfId)) as DadosNota | null, xml, nf, motivo: '' };
+}
+
+async function montarNota(nf: any, xml: string, chave: string, nfId: number): Promise<DadosNota> {
+  const prot = bloco(xml, 'infProt');
   const emit = bloco(xml, 'emit');
   const dest = bloco(xml, 'dest');
   const geral: any = await getConfiguracaoGeral();
@@ -127,7 +140,38 @@ async function lerNota(blingReq: (p: string) => Promise<any>, nfId: number, avis
     valor: Number(campo(bloco(xml, 'ICMSTot'), 'vNF') || nf.valorNota) || null,
     operacao: campo(bloco(xml, 'ide'), 'tpNF') || '1',
   };
-  return { nota: nota as DadosNota | null, xml, nf, motivo: '' };
+  return nota;
+}
+
+// XML importado na tela (quando o Bling nao entrega a nota): precisa ser NF-e autorizada e do cliente deste pedido.
+async function lerNotaXml(pedidoId: string, xml: string) {
+  const prot = bloco(xml, 'infProt');
+  const chave = digitos(campo(prot, 'chNFe'));
+  if (chave.length !== 44 || !['100', '150'].includes(campo(prot, 'cStat'))) throw new Error('o arquivo nao e o XML de uma NF-e autorizada');
+  const dest = bloco(xml, 'dest');
+  const [p] = await prisma.$queryRawUnsafe<Array<{ clienteNome: string | null; entregaCep: string | null }>>(
+    `SELECT "clienteNome", "entregaCep" FROM "BlingPedido" WHERE "id" = $1::bigint`, pedidoId,
+  );
+  const primeiro = (v: any) => txt(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/\s+/)[0];
+  const cepXml = digitos(campo(bloco(dest, 'enderDest'), 'CEP'));
+  const outroCep = digitos(p?.entregaCep).length === 8 && cepXml !== digitos(p?.entregaCep);
+  const outroNome = !!txt(p?.clienteNome) && primeiro(campo(dest, 'xNome')) !== primeiro(p?.clienteNome);
+  if (outroCep && outroNome) throw new Error(`esse XML e de outro cliente (${campo(dest, 'xNome')})`);
+  return { nota: (await montarNota({}, xml, chave, 0)) as DadosNota | null, xml, nf: null as any, motivo: '' };
+}
+
+// Nota do pedido direto do Bling; sem ela volta o motivo.
+async function notaDoBling(pedidoId: string, avisos: string[]): Promise<{ nota: DadosNota | null; motivo: string }> {
+  try {
+    const { blingReq } = await import('../routes/bling');
+    const pedido: any = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data;
+    const nfId = Math.max(0, Number(pedido?.notaFiscal?.id || 0));
+    if (!nfId) return { nota: null, motivo: 'pedido sem nota fiscal vinculada no Bling' };
+    const lida = await lerNota(blingReq as any, nfId, avisos);
+    return { nota: lida?.nota || null, motivo: lida?.nota ? '' : lida?.motivo || 'nota fiscal nao lida' };
+  } catch (e: any) {
+    return { nota: null, motivo: `erro no Bling: ${txt(e?.message || e).slice(0, 120)}` };
+  }
 }
 
 // Remetente: o endereco do cadastro da empresa (quando tem CEP); senao o endereco do emitente da NF.
@@ -144,7 +188,7 @@ async function lerRemetente(xml: string) {
   return { nome, linhas: linhasRemetente(cadastro) };
 }
 
-export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: string) {
+export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: string, xmlNota?: string) {
   const { blingReq } = await import('../routes/bling');
   const avisos: string[] = [];
   let pedido: any;
@@ -156,7 +200,8 @@ export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: str
   const nfId = Math.max(0, Number(pedido.notaFiscal?.id || 0)); // o Bling manda -1 quando nao ha nota
   // falha na nota nao impede a etiqueta (o Melhor Envio ainda e' achado pelo documento/CEP do cliente)
   let lida: Awaited<ReturnType<typeof lerNota>> = null;
-  if (nfId) {
+  if (xmlNota) lida = await lerNotaXml(pedidoId, xmlNota);
+  else if (nfId) {
     try { lida = await lerNota(blingReq as any, nfId, avisos); }
     catch (e: any) { avisos.push(`Pedido ${pedidoNum}: nao consegui ler a nota fiscal no Bling (id ${nfId}): ${e?.message || e}`); }
   }
@@ -180,12 +225,13 @@ export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: str
   if (!me.imagem && !me.pdf && !completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
 
   const dados = { pedidoNum, remetente: await lerRemetente(lida?.xml || ''), destinatario, nota };
+  const faltaNota = nota ? '' : lida?.motivo || (nfId ? 'erro ao ler a nota fiscal no Bling' : 'pedido sem nota fiscal vinculada no Bling');
   // etiqueta do Melhor Envio so em PDF: vai como veio, e a DANFE em um arquivo separado
   if (me.pdf) {
     const pdfs = [{ nome: pedidoNum, pdf: me.pdf }];
     if (nota) pdfs.push({ nome: `${pedidoNum}-danfe`, pdf: await gerarPdfEtiquetaManual({ ...dados, somenteDanfe: true }) });
-    return { pdfs, pedidoNum, avisos };
+    return { pdfs, pedidoNum, avisos, faltaNota };
   }
   const pdf = await gerarPdfEtiquetaManual({ ...dados, imagemEtiqueta: me.imagem });
-  return { pdfs: [{ nome: pedidoNum, pdf }], pedidoNum, avisos };
+  return { pdfs: [{ nome: pedidoNum, pdf }], pedidoNum, avisos, faltaNota };
 }

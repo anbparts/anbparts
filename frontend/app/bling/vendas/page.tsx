@@ -865,6 +865,20 @@ export default function VendasBlingPage() {
   const [gerandoEtiquetaTransporte, setGerandoEtiquetaTransporte] = useState(false);
   const [etiquetasModal, setEtiquetasModal] = useState<{ pedidoId: number; pedidoNum: string; cliente: string; canal: string; marcado: boolean }[] | null>(null);
 
+  // Pedidos sem a nota pelo Bling: a tela pede o XML de cada um antes de gerar o PDF.
+  const [xmlModal, setXmlModal] = useState<{
+    unico?: { ids: number[]; numeros: string[] };
+    itens: { pedidoId: string; pedidoNum: string; cliente: string; motivo: string }[];
+    xmls: Record<string, string>;
+    nomes: Record<string, string>;
+  } | null>(null);
+
+  async function escolherXml(pedidoId: string, arquivo?: File | null) {
+    if (!arquivo) return;
+    const texto = await arquivo.text();
+    setXmlModal((m) => (m ? { ...m, xmls: { ...m.xmls, [pedidoId]: texto }, nomes: { ...m.nomes, [pedidoId]: arquivo.name } } : m));
+  }
+
   function baixarArquivoPdf(bytes: Uint8Array, nome: string) {
     const url = URL.createObjectURL(new Blob([bytes as any], { type: 'application/pdf' }));
     const a = document.createElement('a');
@@ -924,7 +938,7 @@ export default function VendasBlingPage() {
   }
 
   // unico = lista do popup (ids na ordem + numeros dos pedidos): sai 1 arquivo so. Sem ele, 1 PDF por pedido (botao Etiqueta Transporte).
-  async function gerarEtiquetaTransporte(unico?: { ids: number[]; numeros: string[] }) {
+  async function gerarEtiquetaTransporte(unico?: { ids: number[]; numeros: string[] }, notas?: { xmls?: Record<string, string>; nomes?: Record<string, string>; semDanfe?: boolean }) {
     const idsPedidos = unico ? unico.ids : pedidosManuaisSelecionados;
     if (!idsPedidos.length) {
       alert('Selecione ao menos um pedido para gerar a etiqueta de transporte.');
@@ -935,7 +949,7 @@ export default function VendasBlingPage() {
       const response = await fetch(`${API}/etiquetas-transporte/pedidos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pedidoIds: idsPedidos }),
+        body: JSON.stringify({ pedidoIds: idsPedidos, xmls: notas?.xmls, semDanfe: notas?.semDanfe }),
       });
       const data = await parseJsonResponse(response);
       const detalhes = (lista: any[] | undefined, rotulo: string) => (lista && lista.length
@@ -945,6 +959,11 @@ export default function VendasBlingPage() {
         alert(`${data.error || 'Erro ao gerar a etiqueta de transporte'}${detalhes(data.falhas, 'Falhas')}${detalhes(data.ignorados, 'Ignorados')}`);
         return;
       }
+      if (data.precisaXml?.length) {
+        setXmlModal({ unico, itens: data.precisaXml, xmls: notas?.xmls || {}, nomes: notas?.nomes || {} });
+        return;
+      }
+      setXmlModal(null);
       const arquivos: { canal: string; pedidoNum?: string; pdfBase64: string }[] = Array.isArray(data.arquivos) && data.arquivos.length
         ? data.arquivos
         : [{ canal: 'transporte', pdfBase64: String(data.pdfBase64 || '') }];
@@ -1604,6 +1623,36 @@ export default function VendasBlingPage() {
                     style={{ ...s.btn, background: '#0f172a', color: '#fff', opacity: !marcados.length || gerandoEtiquetaTransporte ? 0.6 : 1 }}
                   >
                     {gerandoEtiquetaTransporte ? 'Gerando etiquetas...' : `Imprimir etiquetas (${marcados.length})`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {xmlModal && (() => {
+          const faltam = xmlModal.itens.filter((p) => !xmlModal.xmls[p.pedidoId]).length;
+          const notas = { xmls: xmlModal.xmls, nomes: xmlModal.nomes };
+          return (
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1150, padding: 16 }}>
+              <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 620, maxHeight: '90vh', padding: 18, boxShadow: '0 20px 60px rgba(0,0,0,0.3)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--gray-800)' }}>Importar XML das notas</div>
+                <div style={{ fontSize: 12.5, color: 'var(--gray-600)' }}>Não consegui a nota destes pedidos. Envie o XML de cada um para gerar a DANFE simplificada.</div>
+                <div style={{ overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
+                  {xmlModal.itens.map((p) => (
+                    <div key={p.pedidoId} style={{ padding: '10px 12px', borderBottom: '1px solid var(--gray-100)', fontSize: 13, display: 'grid', gap: 5 }}>
+                      <div><span style={{ fontWeight: 800, color: 'var(--blue-500)', marginRight: 8 }}>#{p.pedidoNum}</span>{p.cliente}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>{p.motivo}</div>
+                      <input type="file" accept=".xml,text/xml" disabled={gerandoEtiquetaTransporte} onChange={(e) => escolherXml(p.pedidoId, e.target.files?.[0])} />
+                      {xmlModal.nomes[p.pedidoId] ? <div style={{ fontSize: 11.5, color: '#15803d' }}>✓ {xmlModal.nomes[p.pedidoId]}</div> : null}
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                  <button type="button" disabled={gerandoEtiquetaTransporte} onClick={() => setXmlModal(null)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Cancelar</button>
+                  <button type="button" disabled={gerandoEtiquetaTransporte} onClick={() => gerarEtiquetaTransporte(xmlModal.unico, { ...notas, semDanfe: true })} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Gerar sem DANFE</button>
+                  <button type="button" disabled={faltam > 0 || gerandoEtiquetaTransporte} onClick={() => gerarEtiquetaTransporte(xmlModal.unico, notas)} style={{ ...s.btn, background: '#0f172a', color: '#fff', opacity: faltam > 0 || gerandoEtiquetaTransporte ? 0.6 : 1 }}>
+                    {gerandoEtiquetaTransporte ? 'Gerando...' : faltam > 0 ? `Falta(m) ${faltam} XML` : 'Gerar PDF'}
                   </button>
                 </div>
               </div>
