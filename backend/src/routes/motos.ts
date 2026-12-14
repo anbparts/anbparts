@@ -443,7 +443,7 @@ motosRouter.get('/', async (req, res, next) => {
     // Pre-cadastro (ainda nao virou Peca): usado pelo "Considerar Pre-cadastro" do Dashboard.
     // Fora: sucata, peca restrita (vai direto para prejuizo) e SKU que ja existe no estoque (evita contar 2x).
     // Valor liquido previsto = mesma conta da finalizacao do cadastro (preco - frete padrao - taxa padrao).
-    const preCadByMoto = new Map<number, { qtd: number; valorLiq: number }>();
+    const preCadByMoto = new Map<number, { qtd: number; valorLiq: number; valorBruto: number }>();
     try {
       const preCad: any[] = await (prisma as any).cadastroPeca.findMany({
         where: { status: 'pre_cadastro', sucata: false, pecaRestrita: false },
@@ -461,9 +461,10 @@ motosRouter.get('/', async (req, res, next) => {
         const qtd = Math.max(1, Number(c.estoque) || 1);
         const preco = Number(c.precoVenda) || 0;
         const liqUnit = preco > 0 ? preco - fretePadrao - preco * taxaPadraoPct / 100 : 0; // sem preco ainda: conta so a quantidade
-        const atual = preCadByMoto.get(c.motoId) || { qtd: 0, valorLiq: 0 };
+        const atual = preCadByMoto.get(c.motoId) || { qtd: 0, valorLiq: 0, valorBruto: 0 };
         atual.qtd += qtd;
         atual.valorLiq = Math.round((atual.valorLiq + liqUnit * qtd) * 100) / 100;
+        atual.valorBruto = Math.round((atual.valorBruto + preco * qtd) * 100) / 100;
         preCadByMoto.set(c.motoId, atual);
       }
     } catch (e: any) {
@@ -524,6 +525,7 @@ motosRouter.get('/', async (req, res, next) => {
         qtdVendidas:    vendidas.qtd,
         preCadQtd:      preCadByMoto.get(m.id)?.qtd || 0,
         preCadValorLiq: preCadByMoto.get(m.id)?.valorLiq || 0,
+        preCadValorBruto: preCadByMoto.get(m.id)?.valorBruto || 0,
         receitaTotal:   receita,
         valorEstoque:   valorEst,
         vlVendidas,

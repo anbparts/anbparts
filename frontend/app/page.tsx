@@ -458,6 +458,11 @@ export default function DashboardPage() {
     ? `${((Number(qtd) || 0) / Number(dash?.totalPecas) * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
     : '');
 
+  // "Considerar Pre-cadastro" tambem soma nos cards de estoque do topo (todas as motos).
+  const preTotal = (campo: string) => (considerarPreCad ? motos.reduce((sum: number, moto: any) => sum + Number(moto?.[campo] || 0), 0) : 0);
+  const preBrutoTotal = preTotal('preCadValorBruto');
+  const preLiqTotal = preTotal('preCadValorLiq');
+
   const cards: any[] = [
     {
       label: 'Mercado Pago',
@@ -485,15 +490,18 @@ export default function DashboardPage() {
     },
     {
       label: 'Em estoque bruto',
-      val: fmt(dash?.valorEst || 0),
+      val: fmt(Number(dash?.valorEst || 0) + preBrutoTotal),
       color: 'var(--blue-400)',
-      sub: 'soma do preco ML das pecas em estoque',
+      sub: preBrutoTotal ? `inclui ${fmt(preBrutoTotal)} do pré-cadastro` : 'soma do preco ML das pecas em estoque',
+      // estoque + ja vendido = tudo que a empresa ja teve
+      totalComReceita: `Total com Receita bruta: ${fmt(Number(dash?.valorEst || 0) + preBrutoTotal + Number(dash?.receitaBruta || 0))}`,
     },
     {
       label: 'Em estoque liquido',
-      val: fmt(dash?.valorEstLiq || 0),
+      val: fmt(Number(dash?.valorEstLiq || 0) + preLiqTotal),
       color: 'var(--sage)',
-      sub: 'soma do valor liquido das pecas em estoque',
+      sub: preLiqTotal ? `inclui ${fmt(preLiqTotal)} do pré-cadastro` : 'soma do valor liquido das pecas em estoque',
+      totalComReceita: `Total com Receita líquida: ${fmt(Number(dash?.valorEstLiq || 0) + preLiqTotal + Number(dash?.receitaLiq || 0))}`,
     },
     {
       label: 'Pecas em estoque',
@@ -669,7 +677,10 @@ export default function DashboardPage() {
               ) : (
                 <>
                   <div style={{ ...getValueStyle((card as any).color), ...sensitiveMaskStyle(ocultarValores) }}>{(card as any).val}</div>
-                  <div style={{ ...getSubStyle(), ...(card.label === 'Pecas em estoque' ? sensitiveMaskStyle(ocultarValores) : {}) }}>{(card as any).sub}</div>
+                  <div style={{ ...getSubStyle(), ...(card.label === 'Pecas em estoque' || String((card as any).sub || '').startsWith('inclui ') ? sensitiveMaskStyle(ocultarValores) : {}) }}>{(card as any).sub}</div>
+                  {(card as any).totalComReceita ? (
+                    <div style={{ ...getSubStyle(), ...sensitiveMaskStyle(ocultarValores) }}>{(card as any).totalComReceita}</div>
+                  ) : null}
                   {(card as any).details?.length ? (
                     <div style={{ ...s.statList, ...sensitiveMaskStyle(ocultarValores) }}>
                       {(card as any).details.map((detail: any) => (
