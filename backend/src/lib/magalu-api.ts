@@ -147,7 +147,7 @@ export async function magaluReq(path: string, init?: { method?: string; body?: a
 }
 
 // Como magaluReq, mas devolve status + corpo BRUTO sem lancar erro (para diagnostico e arquivos binarios como etiqueta).
-export async function magaluReqBruto(path: string, init?: { method?: string; body?: any; hostOverride?: string }): Promise<{ status: number; contentType: string; buffer: Buffer }> {
+export async function magaluReqBruto(path: string, init?: { method?: string; body?: any; hostOverride?: string; redirect?: 'follow' | 'manual' }): Promise<{ status: number; contentType: string; buffer: Buffer; location: string }> {
   let config = await getMagaluConfig();
   if (!config.accessToken) throw new Error('Magalu nao autorizado. Conecte em Configuracao.');
   if (config.expiresAt && new Date(config.expiresAt).getTime() < Date.now() + 60_000) { await magaluRefreshToken(); config = await getMagaluConfig(); }
@@ -155,10 +155,11 @@ export async function magaluReqBruto(path: string, init?: { method?: string; bod
     method: init?.method || 'GET',
     headers: { 'Content-Type': 'application/json', Accept: '*/*', Authorization: `Bearer ${token}` },
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+    redirect: init?.redirect || 'follow',
   });
   let response = await doRequest(config.accessToken);
   if (response.status === 401) response = await doRequest(await magaluRefreshToken());
-  return { status: response.status, contentType: String(response.headers.get('content-type') || ''), buffer: Buffer.from(await response.arrayBuffer()) };
+  return { status: response.status, contentType: String(response.headers.get('content-type') || ''), buffer: Buffer.from(await response.arrayBuffer()), location: String(response.headers.get('location') || '') };
 }
 
 // GET /seller/v1/portfolios/me — confirmado na doc oficial (Seller > Consultar informacoes do

@@ -291,7 +291,7 @@ export async function diagnosticoEtiquetaShopee(orderSn: string) {
 // ---------- Mercado Livre ----------
 // "Numero loja virtual" do pedido no Bling = id do pedido (ou do pacote/carrinho) no ML. Caminho: pedido -> envio (shipping.id)
 // -> GET /shipment_labels (PDF do proprio ML, ja no formato 100x150 com a pagina da DANFE simplificada).
-async function envioDoPedidoML(ref: string): Promise<{ shipmentId: string; status: string; substatus: string }> {
+async function envioDoPedidoML(ref: string): Promise<{ shipmentId: string; status: string; substatus: string; porNossaConta: boolean }> {
   let pedido: any;
   try { pedido = await mercadoLivreReq(`/orders/${encodeURIComponent(ref)}`); }
   catch {
@@ -303,22 +303,27 @@ async function envioDoPedidoML(ref: string): Promise<{ shipmentId: string; statu
   }
   if (String(pedido?.status || '') === 'cancelled') throw new Error('pedido cancelado no Mercado Livre');
   const shipmentId = String(pedido?.shipping?.id || '').trim();
-  if (!shipmentId) throw new Error('pedido sem envio do Mercado Livre (retirada/combinar com o comprador)');
+  if (!shipmentId) return { shipmentId: '', status: '', substatus: '', porNossaConta: true }; // combinar com o comprador
   const envio: any = await mercadoLivreReq(`/shipments/${shipmentId}`);
-  return { shipmentId, status: String(envio?.status || ''), substatus: String(envio?.substatus || '') };
+  // me2 = Mercado Envios (etiqueta do ML). me1 / custom / not_specified = o frete e' por nossa conta.
+  const modo = String(envio?.mode || envio?.logistic?.mode || '').toLowerCase();
+  return { shipmentId, status: String(envio?.status || ''), substatus: String(envio?.substatus || ''), porNossaConta: !!modo && modo !== 'me2' };
 }
 
 const baixarEtiquetasML = (ids: string[]) =>
   mercadoLivreReqArquivo(`/shipment_labels?shipment_ids=${ids.map(encodeURIComponent).join(',')}&response_type=pdf`);
 
 // refs: ids dos pedidos no ML (numeroLoja do Bling). Devolve UM PDF com todas as etiquetas (o ML junta no mesmo arquivo).
-export async function etiquetaMercadoLivre(refs: string[]): Promise<{ resultado: ResultadoEtiqueta | null; falhas: { orderSn: string; motivo: string }[] }> {
+// porNossaConta: pedidos do ML em que o frete e' nosso; quem chama gera a etiqueta como a do pedido manual.
+export async function etiquetaMercadoLivre(refs: string[]): Promise<{ resultado: ResultadoEtiqueta | null; falhas: { orderSn: string; motivo: string }[]; porNossaConta: string[] }> {
+  const porNossaConta: string[] = [];
   const falhas: { orderSn: string; motivo: string }[] = [];
   const avisos: string[] = [];
   const envios = new Map<string, string>(); // shipmentId -> ref
   for (const ref of refs) {
     try {
       const e = await envioDoPedidoML(ref);
+      if (e.porNossaConta) { porNossaConta.push(ref); continue; }
       if (e.status !== 'ready_to_ship') {
         // ainda assim tenta: algumas etiquetas ja impressas continuam disponiveis em handling/shipped; o ML diz se nao der
         avisos.push(`Pedido ${ref}: envio ${e.status}${e.substatus ? '/' + e.substatus : ''} (o ML so libera etiqueta nova em ready_to_ship).`);
@@ -326,29 +331,29 @@ export async function etiquetaMercadoLivre(refs: string[]): Promise<{ resultado:
       envios.set(e.shipmentId, ref);
     } catch (e: any) { falhas.push({ orderSn: ref, motivo: String(e?.message || e) }); }
   }
-  if (!envios.size) return { resultado: null, falhas };
+  if (!envios.size) return { resultado: null, falhas, porNossaConta };
 
   let ids = Array.from(envios.keys());
   let arq: { buffer: Buffer; contentType: string } | null = null;
   try { arq = await baixarEtiquetasML(ids); }
   catch (e: any) {
-    if (ids.length === 1) { falhas.push({ orderSn: envios.get(ids[0])!, motivo: `Etiqueta ML: ${e?.message || e}` }); return { resultado: null, falhas }; }
+    if (ids.length === 1) { falhas.push({ orderSn: envios.get(ids[0])!, motivo: `Etiqueta ML: ${e?.message || e}` }); return { resultado: null, falhas, porNossaConta }; }
     // varios: descobre qual envio nao tem etiqueta e refaz com os demais
     const bons: string[] = [];
     for (const id of ids) {
       try { await baixarEtiquetasML([id]); bons.push(id); }
       catch (e2: any) { falhas.push({ orderSn: envios.get(id)!, motivo: `Etiqueta ML: ${e2?.message || e2}` }); }
     }
-    if (!bons.length) return { resultado: null, falhas };
+    if (!bons.length) return { resultado: null, falhas, porNossaConta };
     ids = bons;
     arq = await baixarEtiquetasML(ids);
   }
   if (!arq || !ehPdf(arq.buffer)) {
     falhas.push(...ids.map((id) => ({ orderSn: envios.get(id)!, motivo: 'O Mercado Livre devolveu um arquivo que nao e PDF.' })));
-    return { resultado: null, falhas };
+    return { resultado: null, falhas, porNossaConta };
   }
   await registrarEtiquetaTransporte({ canal: 'Mercado Livre', referencias: Array.from(envios.values()), tipoDocumento: 'ML_PDF', formatoOrigem: 'pdf', bruto: arq.buffer, brutoNome: 'ml.pdf', pdf: arq.buffer, detalhes: { envios: Array.from(envios.entries()), avisos, falhas } });
-  return { resultado: { pdf: arq.buffer, formatoOrigem: 'pdf', tipoDocumento: 'ML_PDF', avisos }, falhas };
+  return { resultado: { pdf: arq.buffer, formatoOrigem: 'pdf', tipoDocumento: 'ML_PDF', avisos }, falhas, porNossaConta };
 }
 
 // ---------- Magalu ----------
@@ -381,13 +386,26 @@ export async function etiquetaMagalu(codigoPedido: string): Promise<{ pdf: Buffe
     })),
     label: { format: 'pdf', type: 'summary' },
   };
-  const resposta = await magaluJson('/seller/v1/logistics/shipping-labels', { method: 'POST', body: corpo });
-  const link = acharLink(resposta);
-  if (!link) throw new Error(`o Magalu nao devolveu o link da etiqueta: ${JSON.stringify(resposta).slice(0, 400)}`);
-
-  const arquivo = await fetch(link);
-  if (!arquivo.ok) throw new Error(`nao consegui baixar a etiqueta (${arquivo.status})`);
-  const bruto = Buffer.from(await arquivo.arrayBuffer());
+  // A resposta pode ser um REDIRECIONAMENTO para o arquivo no storage: nao deixa o fetch reenviar o POST pra la, pega o endereco e baixa com GET.
+  const r = await magaluReqBruto('/seller/v1/logistics/shipping-labels', { method: 'POST', body: corpo, redirect: 'manual' });
+  const texto = r.buffer.toString('utf8');
+  let link = r.status >= 300 && r.status < 400 ? r.location : '';
+  let bruto: Buffer | null = null;
+  if (!link && r.status >= 200 && r.status < 300) {
+    if (ehPdf(r.buffer) || ehZip(r.buffer)) bruto = r.buffer;
+    else {
+      try { link = acharLink(JSON.parse(texto)); } catch { /* nao e JSON */ }
+    }
+  }
+  if (!bruto) {
+    if (!link) throw new Error(`Magalu ${r.status} ao gerar a etiqueta: ${texto.slice(0, 600)}`);
+    const arquivo = await fetch(link);
+    if (!arquivo.ok) {
+      const detalhe = (await arquivo.text().catch(() => '')).slice(0, 400);
+      throw new Error(`nao consegui baixar a etiqueta (gerar: ${r.status}; baixar: ${arquivo.status} em ${link.split('?')[0]}) ${detalhe}`);
+    }
+    bruto = Buffer.from(await arquivo.arrayBuffer());
+  }
   const arquivos: Arquivo[] = ehZip(bruto) ? lerZip(bruto) : [{ nome: 'magalu.pdf', dados: bruto }];
   const pdf = arquivos.find((a) => ehPdf(a.dados))?.dados;
   await registrarEtiquetaTransporte({ canal: 'Magalu', referencias: entregas.map((d: any) => String(d.id)), tipoDocumento: 'MAGALU_PDF', formatoOrigem: 'pdf', bruto, brutoNome: ehZip(bruto) ? 'magalu.zip' : 'magalu.pdf', pdf: pdf || bruto, detalhes: { pedido: codigoPedido } });

@@ -1,6 +1,6 @@
 // Etiqueta de transporte (PDF 100x150 mm para a impressora termica), gerada a partir dos pedidos selecionados no
 // Relatorio de Separacao - PDF. Shopee (API da Shopee, ZPL -> PDF), Mercado Livre (/shipment_labels, PDF do proprio ML)
-// e pedido manual (etiqueta nossa de postagem + DANFE simplificada).
+// e pedido manual (etiqueta nossa de postagem + DANFE simplificada). Mercado Livre com frete por nossa conta segue o caminho do manual.
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { listarEtiquetaTransporteLog, lerEtiquetaTransporteLog } from '../lib/etiqueta-transporte-log';
@@ -47,7 +47,8 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     const ignorados: { pedidoNum: string; motivo: string }[] = [];
     const shopeePorSn = new Map<string, string>(); // order_sn -> numero do pedido no sistema
     const mlPorRef = new Map<string, string>();    // id do pedido no ML -> numero do pedido no sistema
-    const manuais: { id: string; pedidoNum: string }[] = [];
+    const manuais: { id: string; pedidoNum: string; origem?: string }[] = [];
+    const idPorRefML = new Map<string, string>();  // id do pedido no ML -> id do pedido no Bling
     const magaluPorCodigo = new Map<string, string>(); // codigo do pedido no Magalu -> numero do pedido no sistema
     for (const id of ids) {
       const r = porId.get(id);
@@ -61,6 +62,7 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
       const sn = await numeroLojaDoPedido(id, r.numeroLoja);
       if (!sn) { ignorados.push({ pedidoNum: num, motivo: 'Pedido sem o numero da loja (id do pedido no marketplace).' }); continue; }
       (shopee ? shopeePorSn : ml ? mlPorRef : magaluPorCodigo).set(sn, num);
+      if (ml) idPorRefML.set(sn, id);
     }
     if (!shopeePorSn.size && !mlPorRef.size && !magaluPorCodigo.size && !manuais.length) {
       return res.status(400).json({ ok: false, error: 'Nenhum dos pedidos selecionados e da Shopee, do Mercado Livre, do Magalu (ou falta o numero da loja) ou manual.', ignorados });
@@ -82,6 +84,8 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     for (const [sn, pedidoNum] of Array.from(mlPorRef.entries())) {
       try {
         const r = await etiquetaMercadoLivre([sn]);
+        // frete por nossa conta: Melhor Envio se o frete foi comprado la, senao a nossa etiqueta (mesmo caminho do manual)
+        if (r.porNossaConta.length) manuais.push({ id: idPorRefML.get(sn)!, pedidoNum, origem: 'Mercado Livre (frete por nossa conta)' });
         for (const x of r.falhas) falhas.push({ pedidoNum, orderSn: x.orderSn, motivo: `Mercado Livre: ${x.motivo}` });
         if (r.resultado) { arquivosPedido.push({ canal: 'Mercado Livre', pedidoNum, pdfBase64: r.resultado.pdf.toString('base64'), total: 1 }); avisos.push(...r.resultado.avisos); }
       } catch (e: any) { falhas.push({ pedidoNum, orderSn: sn, motivo: `Mercado Livre: ${e?.message || e}` }); }
@@ -97,7 +101,7 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
         const r = await etiquetaPedidoManual(m.id, m.pedidoNum);
         r.pdfs.forEach((a, i) => arquivosPedido.push({ canal: 'Manual', pedidoNum: a.nome, pdfBase64: a.pdf.toString('base64'), total: i === 0 ? 1 : 0 }));
         avisos.push(...r.avisos);
-      } catch (e: any) { falhas.push({ pedidoNum: m.pedidoNum, orderSn: m.id, motivo: `Manual: ${e?.message || e}` }); }
+      } catch (e: any) { falhas.push({ pedidoNum: m.pedidoNum, orderSn: m.id, motivo: `${m.origem || 'Manual'}: ${e?.message || e}` }); }
     }
     const arquivos = arquivosPedido;
 
