@@ -6,10 +6,10 @@ import { qrMatriz, pixPayload } from '@/lib/qrcode';
 const CHAVE_PIX = '+5511916037454'; // celular (11) 91603-7454 — chave tipo telefone exige o +55
 const NOME = 'ANB PARTS';
 const CIDADE = 'SAO PAULO';
-const TAMANHOS = [256, 384, 512, 768];
+const TAMANHOS = [256, 384, 512, 768]; // 256 cabe no cartao; os maiores ocupam a linha toda
 
 export default function PixTab({ isPhone }: { isPhone: boolean }) {
-  const [tam, setTam] = useState(isPhone ? 256 : 384);
+  const [tam, setTam] = useState(256);
   const [msg, setMsg] = useState('');
   const payload = useMemo(() => pixPayload({ chave: CHAVE_PIX, nome: NOME, cidade: CIDADE }), []);
   const matriz = useMemo(() => qrMatriz(payload), [payload]);
@@ -49,14 +49,14 @@ export default function PixTab({ isPhone }: { isPhone: boolean }) {
   const btn = { border: '1px solid var(--border)', background: 'var(--white)', color: 'var(--ink)', borderRadius: 8, padding: '8px 14px', fontSize: 13, cursor: 'pointer', fontFamily: 'Geist, sans-serif' } as const;
 
   return (
-    <div style={{ background: 'var(--white)', border: '1px solid var(--border)', borderRadius: 12, padding: isPhone ? 14 : 24, display: 'grid', gap: 16, justifyItems: 'center' }}>
+    <div style={{ background: 'var(--white)', border: '1px solid var(--border)', borderRadius: 12, padding: isPhone ? 14 : 18, display: 'grid', gap: 12, justifyItems: 'center', alignContent: 'start', gridColumn: tam > 256 ? '1 / -1' : undefined }}>
       <div style={{ textAlign: 'center' }}>
-        <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>QR Code PIX</div>
-        <div style={{ fontSize: 13, color: 'var(--ink-muted)', marginTop: 4 }}>Chave: (11) 91603-7454 · {NOME}</div>
+        <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink)' }}>QR Code PIX</div>
+        <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>Chave: (11) 91603-7454 · {NOME}</div>
       </div>
 
       <div style={{ background: '#fff', padding: 8, borderRadius: 8, border: '1px solid var(--border)', maxWidth: '100%', overflow: 'auto' }}>
-        <svg viewBox={`0 0 ${n} ${n}`} width={tam} height={tam} shapeRendering="crispEdges" style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
+        <svg viewBox={`0 0 ${n} ${n}`} width={tam} height={tam} shapeRendering="crispEdges" style={{ display: 'block' }}>
           <rect width={n} height={n} fill="#ffffff" />
           <path d={caminho} fill="#000000" />
         </svg>

@@ -165,7 +165,7 @@ export default function EmpresaPage() {
   const [feedback, setFeedback] = useState('');
   const [localError, setLocalError] = useState('');
   const [isPhone, setIsPhone] = useState(false);
-  const [aba, setAba] = usePersistentTab<'dados' | 'anexos' | 'acessos' | 'fornecedores' | 'oficinas' | 'solicitacoes' | 'estrutura' | 'clientes' | 'pix'>('aba', 'dados', ['dados', 'anexos', 'acessos', 'fornecedores', 'oficinas', 'solicitacoes', 'estrutura', 'clientes', 'pix']);
+  const [aba, setAba] = usePersistentTab<'dados' | 'anexos' | 'acessos' | 'fornecedores' | 'oficinas' | 'solicitacoes' | 'estrutura' | 'clientes'>('aba', 'dados', ['dados', 'anexos', 'acessos', 'fornecedores', 'oficinas', 'solicitacoes', 'estrutura', 'clientes']);
   const [snapshotDados, setSnapshotDados] = useState('');
   const [extras, setExtras] = useState<Array<{ id: string; name: string; dataUrl?: string } | null>>([]);
   const [contasBancarias, setContasBancarias] = useState<ContaBancaria[]>([]);
@@ -373,9 +373,8 @@ export default function EmpresaPage() {
           { id: 'oficinas', label: 'Oficinas', sujo: false },
           { id: 'solicitacoes', label: 'Solicitações', sujo: false },
           { id: 'estrutura', label: 'Estrutura', sujo: false },
-          { id: 'pix', label: 'QR Code PIX', sujo: false },
           ...(canAccessPage(user as any, '/bling/clientes') ? [{ id: 'clientes', label: 'Clientes', sujo: false }] : []),
-        ] as Array<{ id: 'dados' | 'anexos' | 'acessos' | 'fornecedores' | 'oficinas' | 'solicitacoes' | 'estrutura' | 'clientes' | 'pix'; label: string; sujo: boolean }>).map((tab) => {
+        ] as Array<{ id: 'dados' | 'anexos' | 'acessos' | 'fornecedores' | 'oficinas' | 'solicitacoes' | 'estrutura' | 'clientes'; label: string; sujo: boolean }>).map((tab) => {
           const ativa = aba === tab.id;
           return (
             <button key={tab.id} type="button" onClick={() => setAba(tab.id)}
@@ -391,7 +390,6 @@ export default function EmpresaPage() {
         {aba === 'oficinas' && <OficinasTab canEdit isPhone={isPhone} />}
         {aba === 'solicitacoes' && <SolicitacoesTab canEdit isPhone={isPhone} />}
         {aba === 'estrutura' && <EstruturaTab canEdit={canEdit} isPhone={isPhone} />}
-        {aba === 'pix' && <PixTab isPhone={isPhone} />}
         {aba === 'clientes' && canAccessPage(user as any, '/bling/clientes') && (
           <div className="empresa-clientes-aba" style={{ margin: isPhone ? -14 : -28 }}>
             {/* a pagina de Clientes traz o proprio cabecalho: o titulo (repete o nome da aba) some e fica so o botao dela */}
@@ -670,6 +668,7 @@ export default function EmpresaPage() {
                 </div>
               );
             })}
+            <PixTab isPhone={isPhone} />
           </div>
         </div>
 
