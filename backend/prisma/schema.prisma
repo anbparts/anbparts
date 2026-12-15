@@ -11,11 +11,13 @@ model Moto {
   id           Int      @id @default(autoincrement())
   marca        String
   modelo       String
-  ano          Int?
+  ano          Int?     // ano modelo
+  anoFabricacao Int?
   cor          String?
   placa        String?
   chassi       String?
   renavam      String?
+  numeroMotor  String?
   cilindros    String?
   combustivel  String?
   cilindrada   String?

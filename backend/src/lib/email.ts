@@ -5,6 +5,7 @@ type SendResendEmailArgs = {
   subject: string;
   html: string;
   text: string;
+  attachments?: Array<{ filename: string; content: string; content_id?: string }>; // content = base64; content_id embute a imagem no corpo (<img src="cid:...">)
 };
 
 type EmailTone = 'neutral' | 'danger' | 'success' | 'warning' | 'info';
@@ -173,6 +174,7 @@ export async function sendResendEmail(args: SendResendEmailArgs) {
       subject,
       html: args.html,
       text: args.text,
+      ...(args.attachments?.length ? { attachments: args.attachments } : {}),
     }),
   });
 

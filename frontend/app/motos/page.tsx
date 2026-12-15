@@ -429,9 +429,10 @@ function MarcaInput({ value, onChange }: { value: string; onChange: (v: string) 
 }
 
 function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMode = 'desktop' }: any) {
-  const empty = { marca: '', modelo: '', ano: '', cor: '', placa: '', chassi: '', renavam: '', notaFiscalEntrada: '', notaFiscalEntradaData: '', cilindros: '', combustivel: '', cilindrada: '', potencia: '', dataCompra: '', precoCompra: '', origemCompra: '', valorFipe: '', observacoes: '' };
+  const empty = { marca: '', modelo: '', ano: '', anoFabricacao: '', numeroMotor: '', cor: '', placa: '', chassi: '', renavam: '', notaFiscalEntrada: '', notaFiscalEntradaData: '', cilindros: '', combustivel: '', cilindrada: '', potencia: '', dataCompra: '', precoCompra: '', origemCompra: '', valorFipe: '', observacoes: '' };
   const [form, setForm] = useState(empty);
   const [fipeAberta, setFipeAberta] = useState(false);
+  const [dadosCopiados, setDadosCopiados] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const [gerandoFolhaCapa, setGerandoFolhaCapa] = useState(false);
@@ -481,6 +482,8 @@ function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMo
         marca: moto.marca || '',
         modelo: moto.modelo || '',
         ano: moto.ano || '',
+        anoFabricacao: moto.anoFabricacao || '',
+        numeroMotor: moto.numeroMotor || '',
         cor: moto.cor || '',
         placa: moto.placa || '',
         chassi: moto.chassi || '',
@@ -514,6 +517,28 @@ function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMo
   const modalBodyPadding = modalIsPhone ? '16px 14px 18px' : modalIsTabletLandscape ? '20px 22px' : '22px 24px';
   const modalFooterPadding = modalIsPhone ? '14px' : '16px 24px 22px';
 
+  // Texto com os dados da moto, do jeito que esta no formulario, para colar onde precisar.
+  async function copiarDadosMoto() {
+    const caixa = (v: any) => String(v || '').trim().toUpperCase();
+    const anos = [form.anoFabricacao, form.ano].map((v) => String(v || '').trim());
+    const texto = [
+      `Marca/Modelo: ${[caixa(form.marca), caixa(form.modelo)].filter(Boolean).join('/')}`,
+      `Ano fab./modelo: ${anos.join(' / ')}`,
+      `Cor: ${String(form.cor || '').trim()}`,
+      `Placa: ${caixa(form.placa)}`,
+      `Chassi: ${caixa(form.chassi)}`,
+      `RENAVAM: ${String(form.renavam || '').trim()}`,
+      `Número do Motor: ${caixa(form.numeroMotor)}`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(texto);
+      setDadosCopiados(true);
+      setTimeout(() => setDadosCopiados(false), 2000);
+    } catch {
+      alert('Nao foi possivel copiar os dados.');
+    }
+  }
+
   async function save() {
     if (!form.marca || !form.modelo) {
       setErr('Marca e modelo sao obrigatorios');
@@ -536,6 +561,7 @@ function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMo
         ...form,
         prefixoSku: prefixoLimpo,
         ano: form.ano ? Number(form.ano) : null,
+        anoFabricacao: form.anoFabricacao ? Number(form.anoFabricacao) : null,
         precoCompra: Number(form.precoCompra) || 0,
         valorFipe: form.valorFipe !== '' ? Number(form.valorFipe) : null,
       });
@@ -570,7 +596,8 @@ function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMo
           <div style={{ display: 'grid', gridTemplateColumns: modalColumns, gap: 12 }}>
             <MarcaInput value={form.marca} onChange={(v) => setForm({ ...form, marca: v })} />
             {row('Modelo *', 'modelo', 'text', 'Ex: CROSSER')}
-            {row('Ano', 'ano', 'number', '2024')}
+            {row('Ano fabricação', 'anoFabricacao', 'number', '2023')}
+            {row('Ano modelo', 'ano', 'number', '2024')}
             {row('Cor', 'cor', 'text', 'Ex: Preto')}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: modalColumns, gap: 12 }}>
@@ -592,6 +619,7 @@ function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMo
             {row('Placa', 'placa', 'text', 'ABC-1234')}
             {row('Chassi', 'chassi', 'text')}
             {row('Renavam', 'renavam', 'text')}
+            {row('Número do motor', 'numeroMotor', 'text')}
             {row('Nº NF de Entrada', 'notaFiscalEntrada', 'text', 'NF de entrada da moto')}
             {row('Data da NF de Entrada', 'notaFiscalEntradaData', 'date')}
           </div>
@@ -627,7 +655,10 @@ function Modal({ open, title, onClose, onSave, moto, todasMotos = [], viewportMo
         </div>
         <FipeConsultaModal open={fipeAberta} marca={form.marca} modelo={form.modelo} ano={form.ano} isPhone={modalIsPhone} onClose={() => setFipeAberta(false)} onUsar={(valor: number) => { setForm({ ...form, valorFipe: String(valor) }); setFipeAberta(false); }} />
         <div style={{ padding: modalFooterPadding, display: 'flex', gap: 8, justifyContent: 'space-between', borderTop: '1px solid var(--border)', flexDirection: modalIsPhone ? 'column-reverse' : 'row', alignItems: 'center' }}>
-          <div>
+          <div style={{ display: 'flex', gap: 8, flexDirection: modalIsPhone ? 'column' : 'row', width: modalIsPhone ? '100%' : undefined }}>
+            <button type="button" onClick={copiarDadosMoto} style={{ ...cs.btn, background: '#eff6ff', color: '#2563eb', borderColor: '#93c5fd', justifyContent: 'center', width: modalIsPhone ? '100%' : undefined }}>
+              {dadosCopiados ? '✓ Copiado!' : 'Copiar dados da moto'}
+            </button>
             {moto?.id && (
               <button onClick={handleGerarFolhaCapa} disabled={gerandoFolhaCapa} style={{ ...cs.btn, background: '#ecfdf5', color: '#065f46', borderColor: '#d1fae5', justifyContent: 'center', width: modalIsPhone ? '100%' : undefined }}>
                 🗂️ {gerandoFolhaCapa ? 'Gerando...' : 'Folha de Capa'}

@@ -78,9 +78,30 @@ export async function avisarVendaMarketplace(p: { pedidoId?: any; pedidoNum?: an
     const to = txt(geral.auditoriaEmailDestinatario);
     if (!geral.resendApiKey || !to) { await marcar(pedidoId, 'sem_email', canal, 'Resend/destinatario nao configurado'); console.log('[venda-marketplace] e-mail nao enviado: Resend/destinatario nao configurado'); return; }
 
+    // foto capa do sistema (Peca.fotoCapaArquivo, base64) embutida no e-mail por CID, logo abaixo do SKU — o Gmail bloqueia data: URI no corpo
+    const anexos: Array<{ filename: string; content: string; content_id: string }> = [];
+    const cidPorSku = new Map<string, string>();
+    try {
+      const base = (s: any) => txt(s).toUpperCase().replace(/-\d+$/, '');
+      const bases = Array.from(new Set(itensPedido.map((i) => base(i.sku)).filter(Boolean)));
+      if (bases.length) {
+        const fotos = await prisma.$queryRawUnsafe<any[]>(
+          `SELECT UPPER("idPeca") AS "idPeca", "fotoCapaArquivo" AS foto FROM "Peca" WHERE UPPER("idPeca") = ANY($1::text[]) AND "fotoCapaArquivo" IS NOT NULL AND "fotoCapaArquivo" <> ''`, bases,
+        );
+        for (const f of fotos) {
+          const m = /^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/s.exec(String(f.foto || ''));
+          if (!m || m[2].length > 4_000_000) continue; // foto invalida ou muito pesada: segue sem imagem
+          const cid = `capa-${anexos.length + 1}@anbparts`;
+          anexos.push({ filename: `${f.idPeca}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`, content: m[2], content_id: cid });
+          cidPorSku.set(f.idPeca, cid);
+        }
+      }
+    } catch (e: any) { console.error('[venda-marketplace] fotos:', e?.message || e); }
+    const imgSku = (sku: any) => { const cid = cidPorSku.get(txt(sku).toUpperCase().replace(/-\d+$/, '')); return cid ? `<div style="margin-top:8px;"><img src="cid:${cid}" width="64" height="64" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid #e2e8f0;display:block;"></div>` : ''; };
+
     const linhasItens = itensPedido.map((i) => `
       <tr>
-        <td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;font-family:Consolas,monospace;font-size:13px;color:#2563eb;font-weight:700;white-space:nowrap;vertical-align:top;">${esc(i.sku || '-')}</td>
+        <td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;font-family:Consolas,monospace;font-size:13px;color:#2563eb;font-weight:700;white-space:nowrap;vertical-align:top;">${esc(i.sku || '-')}${imgSku(i.sku)}</td>
         <td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#0f172a;vertical-align:top;">${esc(i.descricao)}<div style="font-size:12px;color:#64748b;margin-top:3px;">Quantidade: ${esc(Number(i.quantidade || 1))}u.</div></td>
         <td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#0f172a;text-align:right;white-space:nowrap;vertical-align:top;">${esc(brl(i.total || i.valor))}</td>
       </tr>`).join('');
@@ -120,6 +141,7 @@ export async function avisarVendaMarketplace(p: { pedidoId?: any; pedidoNum?: an
     await sendResendEmail({
       apiKey: geral.resendApiKey, from: geral.emailRemetente || DEFAULT_RESEND_FROM, to,
       subject: `${chamada} ${primeiro.length > 70 ? primeiro.slice(0, 67) + '...' : primeiro}`, html, text: textoLinhas.join('\n'),
+      attachments: anexos.length ? anexos : undefined,
     });
     await marcar(pedidoId, 'enviado', canal);
   } catch (e: any) {
