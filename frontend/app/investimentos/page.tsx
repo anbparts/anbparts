@@ -173,6 +173,7 @@ export default function InvestimentosPage() {
   // Periodo dentro do ano: mes especifico, trimestre ou semestre. Codificado como "tipo:numero"
   // (ex.: "mes:3", "tri:2", "sem:1") pra caber num unico seletor.
   const [filtroPeriodo, setFiltroPeriodo] = useState('');
+  const [busca, setBusca] = useState(''); // pesquisa livre pela descricao (so na aba Relatorio)
   const [ordenacao, setOrdenacao] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'data', dir: 'desc' });
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -283,7 +284,9 @@ export default function InvestimentosPage() {
     rows.map((item) => normalizeTipo(item.tipo)),
   )).sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
-  const filtroAtivo = Boolean(filtroAno || filtroSocio || filtroTipo || filtroPeriodo);
+  const semAcento = (v: any) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const termosBusca = modo === 'relatorio' ? semAcento(busca).split(/\s+/).filter(Boolean) : [];
+  const filtroAtivo = Boolean(filtroAno || filtroSocio || filtroTipo || filtroPeriodo || termosBusca.length);
   const mesesPeriodo = mesesDoFiltroPeriodo(filtroPeriodo);
   const filtradas = rows.filter((item) => {
     const dataItem = new Date(item.data);
@@ -292,7 +295,8 @@ export default function InvestimentosPage() {
     return (!filtroSocio || item.socio === filtroSocio)
       && (!filtroAno || ano === Number(filtroAno))
       && (!filtroTipo || normalizeTipo(item.tipo) === filtroTipo)
-      && (!mesesPeriodo || mesesPeriodo.includes(mes));
+      && (!mesesPeriodo || mesesPeriodo.includes(mes))
+      && (!termosBusca.length || termosBusca.every((termo) => semAcento(resolveAporteLabel(item.moto, item.tipo, motosMap)).indexOf(termo) >= 0));
   });
 
   function valorOrdenacao(item: any, key: string) {
@@ -423,7 +427,7 @@ export default function InvestimentosPage() {
   const summaryColumns = isPhone ? '1fr' : isTabletPortrait ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fit, minmax(170px, 1fr))';
   const formGridColumns = isPhone ? '1fr' : isTabletPortrait ? 'repeat(2, minmax(0, 1fr))' : isTabletLandscape ? 'repeat(3, minmax(0, 1fr))' : 'repeat(5, minmax(140px, 1fr))';
   const chartColumns = isPhone || isTabletPortrait ? '1fr' : 'minmax(0, 1fr) minmax(0, 1.1fr)';
-  const filterControlsColumns = isPhone ? '1fr' : isTabletPortrait ? 'repeat(2, minmax(0, 1fr))' : 'auto auto auto auto';
+  const filterControlsColumns = isPhone ? '1fr' : isTabletPortrait ? 'repeat(2, minmax(0, 1fr))' : modo === 'relatorio' ? 'auto auto auto auto auto' : 'auto auto auto auto';
   const useMonthlyCards = isPhone || isTabletPortrait || isTabletLandscape;
 
   function resetFormState() {
@@ -656,6 +660,15 @@ export default function InvestimentosPage() {
               Visualizacao <span style={{ fontSize: 12, color: 'var(--ink-muted)', fontWeight: 400 }}>- {filtradas.length} registros</span>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: filterControlsColumns, gap: 8, width: isPhone ? '100%' : undefined }}>
+              {modo === 'relatorio' && (
+                <input
+                  type="search"
+                  style={{ ...inputStyle, width: isPhone ? '100%' : 240, gridColumn: isPhone ? undefined : isTabletPortrait ? '1 / -1' : undefined }}
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                  placeholder="Pesquisar pela descrição..."
+                />
+              )}
               <select style={{ ...inputStyle, width: isPhone ? '100%' : 'auto', cursor: 'pointer' }} value={filtroAno} onChange={(e) => setFiltroAno(e.target.value)}>
                 <option value="">Todos os anos</option>
                 {anos.map((ano) => <option key={ano} value={ano}>{ano}</option>)}
