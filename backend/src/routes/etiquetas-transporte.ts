@@ -1,6 +1,6 @@
 // Etiqueta de transporte (PDF 100x150 mm para a impressora termica), gerada a partir dos pedidos selecionados no
 // Relatorio de Separacao - PDF. Shopee (API da Shopee, ZPL -> PDF), Mercado Livre (/shipment_labels, PDF do proprio ML)
-// e pedido manual (etiqueta nossa de postagem + DANFE simplificada). Mercado Livre com frete por nossa conta segue o caminho do manual.
+// e pedido manual ou da Nuvemshop (etiqueta nossa de postagem + DANFE simplificada). Mercado Livre com frete por nossa conta segue o caminho do manual.
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { listarEtiquetaTransporteLog, lerEtiquetaTransporteLog } from '../lib/etiqueta-transporte-log';
@@ -30,6 +30,7 @@ async function numeroLojaDoPedido(id: string, gravado: string | null): Promise<s
 const ehShopee = (canal: any) => /shopee|shoppe/i.test(String(canal || ''));
 const ehML = (canal: any) => /mercado\s*livre|mercadolivre|meli/i.test(String(canal || ''));
 const ehMagalu = (canal: any) => /magalu|magazine/i.test(String(canal || ''));
+const ehNuvemshop = (canal: any) => /nuvem|tiendanube/i.test(String(canal || '')); // loja propria: a etiqueta e' a nossa (Melhor Envio / Correios), igual ao manual
 
 // POST /etiquetas-transporte/pedidos { pedidoIds: number[] }
 // Cada pedido e' resolvido pelo seu marketplace (Shopee / Mercado Livre / Magalu); sai 1 PDF por pedido.
@@ -58,7 +59,7 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
       const r = porId.get(id);
       const num = r?.numero || id;
       if (!r) { ignorados.push({ pedidoNum: num, motivo: 'Pedido nao encontrado na base local (atualize a lista).' }); continue; }
-      if (!String(r.canal || '').trim() || /^manual$/i.test(String(r.canal).trim())) { manuais.push({ id, pedidoNum: num }); continue; }
+      if (!String(r.canal || '').trim() || /^manual$/i.test(String(r.canal).trim()) || ehNuvemshop(r.canal)) { manuais.push({ id, pedidoNum: num }); continue; }
       const shopee = ehShopee(r.canal);
       const ml = ehML(r.canal);
       const magalu = ehMagalu(r.canal);
