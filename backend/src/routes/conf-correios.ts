@@ -16,11 +16,13 @@ confCorreiosRouter.use((req: any, res, next) => {
 async function lerConfig() {
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
     "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT`);
   const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
-  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem) };
+  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo) };
 }
 
-const paraTela = (c: { usuario: string; codigoAcesso: string; cartaoPostagem: string }) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, codigoConfigurado: !!c.codigoAcesso });
+type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string };
+const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso });
 
 confCorreiosRouter.get('/', async (_req, res, next) => {
   try { res.json(paraTela(await lerConfig())); } catch (e) { next(e); }
@@ -34,11 +36,13 @@ confCorreiosRouter.post('/', async (req, res, next) => {
       usuario: txt(req.body?.usuario).replace(/\s/g, ''),
       codigoAcesso: txt(req.body?.codigoAcesso) || atual.codigoAcesso,
       cartaoPostagem: txt(req.body?.cartaoPostagem).replace(/\D/g, ''),
+      numeroContrato: txt(req.body?.numeroContrato).replace(/\D/g, ''),
+      codigoAdministrativo: txt(req.body?.codigoAdministrativo).replace(/\D/g, ''),
     };
     await prisma.$executeRawUnsafe(
-      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem") VALUES (1,$1,$2,$3)
-       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","atualizadoEm"=now()`,
-      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem,
+      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo") VALUES (1,$1,$2,$3,$4,$5)
+       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","atualizadoEm"=now()`,
+      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo,
     );
     res.json(paraTela(novo));
   } catch (e) { next(e); }

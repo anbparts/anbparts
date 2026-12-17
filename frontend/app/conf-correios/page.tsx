@@ -16,19 +16,21 @@ export default function ConfCorreiosPage() {
   const [usuario, setUsuario] = useState('');
   const [codigo, setCodigo] = useState('');
   const [cartao, setCartao] = useState('');
+  const [contrato, setContrato] = useState('');
+  const [codAdm, setCodAdm] = useState('');
   const [configurado, setConfigurado] = useState(false);
   const [ocupado, setOcupado] = useState('');
   const [msg, setMsg] = useState('');
   const [erro, setErro] = useState('');
   const [consulta, setConsulta] = useState<any>(null);
 
-  const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
+  const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
 
   useEffect(() => { api.confCorreios.get().then(aplicar).catch((e: any) => setErro(e.message)); }, []);
 
   async function salvar() {
     setOcupado('salvar'); setErro(''); setMsg('');
-    try { aplicar(await api.confCorreios.save({ usuario, codigoAcesso: codigo, cartaoPostagem: cartao })); setMsg('Salvo.'); }
+    try { aplicar(await api.confCorreios.save({ usuario, codigoAcesso: codigo, cartaoPostagem: cartao, numeroContrato: contrato, codigoAdministrativo: codAdm })); setMsg('Salvo.'); }
     catch (e: any) { setErro(e.message); }
     setOcupado('');
   }
@@ -58,6 +60,14 @@ export default function ConfCorreiosPage() {
           <div>
             <label style={rotulo}>Cartão de postagem (opcional)</label>
             <input style={campo} value={cartao} onChange={(e) => setCartao(e.target.value)} autoComplete="off" />
+          </div>
+          <div>
+            <label style={rotulo}>Número do contrato</label>
+            <input style={campo} value={contrato} onChange={(e) => setContrato(e.target.value)} autoComplete="off" />
+          </div>
+          <div>
+            <label style={rotulo}>Código administrativo</label>
+            <input style={campo} value={codAdm} onChange={(e) => setCodAdm(e.target.value)} autoComplete="off" />
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
