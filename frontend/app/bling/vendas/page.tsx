@@ -934,12 +934,9 @@ export default function VendasBlingPage() {
       });
       const d = await parseJsonResponse(r);
       if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao gerar a etiqueta');
-      const bin = atob(String(d.pdfBase64 || ''));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      baixarArquivoPdf(bytes, `etiqueta-correios-${String(d.pedidoNum || cotacao.pedidoId).replace(/[^\w.-]+/g, '-')}.pdf`);
+      // nao baixa/imprime na hora: a etiqueta fica guardada e sai junto das demais no Imp. Etiq. Transp / no popup apos o PDF, ou em Reimprimir
       setCotacao((c) => (c ? { ...c, fase: '', erro: '', dados: c.dados ? { ...c.dados, correiosAtiva: { servico, codigoObjeto: d.codigoObjeto, criadoEm: new Date().toISOString() } } : c.dados } : c));
-      alert(`Etiqueta ${servico} gerada. Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
+      alert(`Etiqueta ${servico} gerada e guardada (nao foi impressa). Ela sai junto das demais no Imp. Etiq. Transp, ou use Reimprimir. Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
     } catch (e: any) {
       setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
     }
