@@ -18,19 +18,22 @@ export default function ConfCorreiosPage() {
   const [cartao, setCartao] = useState('');
   const [contrato, setContrato] = useState('');
   const [codAdm, setCodAdm] = useState('');
+  const [chave, setChave] = useState('');
+  const [chaveSalva, setChaveSalva] = useState(false);
+  const [testeChave, setTesteChave] = useState<any>(null);
   const [configurado, setConfigurado] = useState(false);
   const [ocupado, setOcupado] = useState('');
   const [msg, setMsg] = useState('');
   const [erro, setErro] = useState('');
   const [consulta, setConsulta] = useState<any>(null);
 
-  const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
+  const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setChave(''); setChaveSalva(!!d.chaveConfigurada); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
 
   useEffect(() => { api.confCorreios.get().then(aplicar).catch((e: any) => setErro(e.message)); }, []);
 
   async function salvar() {
     setOcupado('salvar'); setErro(''); setMsg('');
-    try { aplicar(await api.confCorreios.save({ usuario, codigoAcesso: codigo, cartaoPostagem: cartao, numeroContrato: contrato, codigoAdministrativo: codAdm })); setMsg('Salvo.'); }
+    try { aplicar(await api.confCorreios.save({ usuario, codigoAcesso: codigo, cartaoPostagem: cartao, numeroContrato: contrato, codigoAdministrativo: codAdm, chavePrepostagem: chave })); setMsg('Salvo.'); }
     catch (e: any) { setErro(e.message); }
     setOcupado('');
   }
@@ -38,6 +41,13 @@ export default function ConfCorreiosPage() {
   async function consultar() {
     setOcupado('consultar'); setErro(''); setMsg(''); setConsulta(null);
     try { setConsulta(await api.confCorreios.consultar()); }
+    catch (e: any) { setErro(e.message); }
+    setOcupado('');
+  }
+
+  async function testar() {
+    setOcupado('testar'); setErro(''); setMsg(''); setTesteChave(null);
+    try { setTesteChave(await api.confCorreios.testarChave()); }
     catch (e: any) { setErro(e.message); }
     setOcupado('');
   }
@@ -69,13 +79,23 @@ export default function ConfCorreiosPage() {
             <label style={rotulo}>Código administrativo</label>
             <input style={campo} value={codAdm} onChange={(e) => setCodAdm(e.target.value)} autoComplete="off" />
           </div>
+          <div>
+            <label style={rotulo}>Chave de acesso do cartão de postagem (pré-postagem) {chaveSalva ? '(salva)' : ''}</label>
+            <input style={campo} type="password" value={chave} onChange={(e) => setChave(e.target.value)} autoComplete="new-password" placeholder={chaveSalva ? 'Deixe em branco para manter' : ''} />
+          </div>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" style={principal} onClick={salvar} disabled={!!ocupado}>{ocupado === 'salvar' ? 'Salvando...' : 'Salvar'}</button>
           <button type="button" style={botao} onClick={consultar} disabled={!!ocupado || !configurado}>{ocupado === 'consultar' ? 'Consultando...' : 'Consultar contrato'}</button>
+          <button type="button" style={botao} onClick={testar} disabled={!!ocupado || !chaveSalva}>{ocupado === 'testar' ? 'Testando...' : 'Testar chave'}</button>
           {msg ? <span style={{ fontSize: 12.5, color: '#15803d' }}>{msg}</span> : null}
         </div>
         {erro ? <div style={{ fontSize: 12.5, color: '#b91c1c' }}>{erro}</div> : null}
+        {testeChave ? (
+          <div style={{ fontSize: 12.5, color: testeChave.reconhecida ? '#15803d' : '#b91c1c' }}>
+            {testeChave.reconhecida ? 'Chave reconhecida pelos Correios' : 'Chave recusada pelos Correios'} (HTTP {testeChave.status}){testeChave.resposta ? ` - ${testeChave.resposta}` : ''}
+          </div>
+        ) : null}
       </div>
 
       {consulta ? (

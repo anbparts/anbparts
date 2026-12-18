@@ -16,13 +16,13 @@ confCorreiosRouter.use((req: any, res, next) => {
 async function lerConfig() {
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
     "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
-  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT`);
   const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
-  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo) };
+  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo), chavePrepostagem: txt(c?.chavePrepostagem) };
 }
 
-type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string };
-const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso });
+type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string; chavePrepostagem: string };
+const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso, chaveConfigurada: !!c.chavePrepostagem });
 
 confCorreiosRouter.get('/', async (_req, res, next) => {
   try { res.json(paraTela(await lerConfig())); } catch (e) { next(e); }
@@ -38,11 +38,12 @@ confCorreiosRouter.post('/', async (req, res, next) => {
       cartaoPostagem: txt(req.body?.cartaoPostagem).replace(/\D/g, ''),
       numeroContrato: txt(req.body?.numeroContrato).replace(/\D/g, ''),
       codigoAdministrativo: txt(req.body?.codigoAdministrativo).replace(/\D/g, ''),
+      chavePrepostagem: txt(req.body?.chavePrepostagem) || atual.chavePrepostagem, // em branco mantem a salva; nunca volta pra tela
     };
     await prisma.$executeRawUnsafe(
-      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo") VALUES (1,$1,$2,$3,$4,$5)
-       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","atualizadoEm"=now()`,
-      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo,
+      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo","chavePrepostagem") VALUES (1,$1,$2,$3,$4,$5,$6)
+       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","chavePrepostagem"=EXCLUDED."chavePrepostagem","atualizadoEm"=now()`,
+      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo, novo.chavePrepostagem,
     );
     res.json(paraTela(novo));
   } catch (e) { next(e); }
@@ -67,6 +68,20 @@ const semSegredo = (d: any) => {
   const { token, chv, ip, certificado, id, ...resto } = d;
   return resto;
 };
+
+// POST /conf-correios/testar-chave — usa a chave de acesso (cartao de postagem) como Bearer numa consulta so de leitura da API de pre-postagem.
+// Nao cria nada. 401/403 = chave recusada ou sem permissao; qualquer outra resposta mostra que a chave foi reconhecida.
+confCorreiosRouter.post('/testar-chave', async (_req, res) => {
+  try {
+    const cfg = await lerConfig();
+    if (!cfg.chavePrepostagem) return res.status(400).json({ ok: false, error: 'Salve a chave de acesso antes de testar.' });
+    const r = await chamar(`${HOST}/prepostagem/v1/prepostagens?page=0&size=1`, { headers: { Authorization: `Bearer ${cfg.chavePrepostagem}`, Accept: 'application/json' } });
+    const reconhecida = r.status !== 401 && r.status !== 403;
+    res.json({ ok: true, reconhecida, status: r.status, resposta: typeof r.dados === 'string' ? r.dados.slice(0, 400) : JSON.stringify(r.dados).slice(0, 600) });
+  } catch (e: any) {
+    res.status(400).json({ ok: false, error: `Nao consegui falar com os Correios: ${e?.message || e}` });
+  }
+});
 
 // POST /conf-correios/consultar — autentica e levanta contratos, cartoes de postagem e servicos. So leitura.
 confCorreiosRouter.post('/consultar', async (_req, res) => {

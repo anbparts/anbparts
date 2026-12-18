@@ -223,6 +223,7 @@ export const api = {
     get: () => req<any>('/conf-correios'),
     save: (data: any) => req<any>('/conf-correios', { method: 'POST', body: JSON.stringify(data) }),
     consultar: () => req<any>('/conf-correios/consultar', { method: 'POST' }),
+    testarChave: () => req<any>('/conf-correios/testar-chave', { method: 'POST' }),
   },
   melhorEnvio: {
     get: () => req<any>('/melhorenvio'),
