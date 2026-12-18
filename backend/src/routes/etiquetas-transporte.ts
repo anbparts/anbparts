@@ -170,7 +170,7 @@ async function itensDoPedido(pedidoId: string) {
   const itens = await prisma.$queryRawUnsafe<any[]>(`SELECT "sku","descricao","quantidade","valor","total" FROM "BlingPedidoItem" WHERE "pedidoId"=$1::bigint ORDER BY "id"`, pedidoId);
   const bases = Array.from(new Set(itens.map((i) => baseSku(i.sku)).filter(Boolean)));
   const pecas = bases.length
-    ? await prisma.$queryRawUnsafe<any[]>(`SELECT UPPER("idPeca") AS "idPeca","peso","largura","altura","profundidade" FROM "Peca" WHERE UPPER("idPeca") = ANY($1::text[])`, bases)
+    ? await prisma.$queryRawUnsafe<any[]>(`SELECT UPPER("idPeca") AS "idPeca", COALESCE(NULLIF("pesoBruto",0), "pesoLiquido") AS "peso","largura","altura","profundidade" FROM "Peca" WHERE UPPER("idPeca") = ANY($1::text[])`, bases)
     : [];
   const porSku = new Map(pecas.map((p) => [String(p.idPeca), p]));
   return itens.map((i) => {
