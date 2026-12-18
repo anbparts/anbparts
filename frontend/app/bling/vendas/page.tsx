@@ -4,6 +4,8 @@ import { API_BASE } from '@/lib/api-base';
 import CanalBadge from '@/components/ui/CanalBadge';
 import { useAuth } from '@/lib/auth';
 import { canProcessAction } from '@/lib/permissions';
+import TabsBar from '@/components/ui/TabsBar';
+import EtiquetasCorreios from './EtiquetasCorreios';
 
 const API = API_BASE;
 
@@ -552,6 +554,7 @@ export default function VendasBlingPage() {
   const [relatorioSeparacao, setRelatorioSeparacao] = useState<SeparacaoRelatorio | null>(null);
   const [relatorioSeparacaoModo, setRelatorioSeparacaoModo] = useState<'automatico' | 'manual'>('automatico');
   const [manualAberto, setManualAberto] = useState(false);
+  const [subAba, setSubAba] = useState<'pdf' | 'buscar' | 'correios'>('pdf');
   const [pedidosManuais, setPedidosManuais] = useState<SeparacaoManualPedido[]>([]);
   const [pedidosManuaisSelecionados, setPedidosManuaisSelecionados] = useState<number[]>([]);
   const [filtroPedidoManual, setFiltroPedidoManual] = useState('');
@@ -815,6 +818,22 @@ export default function VendasBlingPage() {
       setCarregandoPedidosManuais(false);
     }
   }
+
+  // Abas internas: Relatorio de Separacao - PDF (lista manual), Buscar Vendas (baixas/cancelamentos) e Etiquetas Correios
+  function trocarSubAba(id: 'pdf' | 'buscar' | 'correios') {
+    setSubAba(id);
+    if (id === 'pdf' && canRelatorioSeparacao && !manualAberto) {
+      setManualAberto(true);
+      carregarPedidosManuais();
+    }
+  }
+
+  useEffect(() => {
+    if (canRelatorioSeparacao) trocarSubAba('pdf');
+    else setSubAba('buscar');
+    // so na abertura da pagina
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canRelatorioSeparacao]);
 
   async function toggleRelatorioManual() {
     if (!canRelatorioSeparacao) {
@@ -1366,9 +1385,21 @@ export default function VendasBlingPage() {
         )}
       </div>
 
+      <TabsBar
+        tabs={[
+          ...(canRelatorioSeparacao ? [{ id: 'pdf', label: 'Relatório de Separação - PDF' }] : []),
+          { id: 'buscar', label: 'Buscar Vendas' },
+          ...(canRelatorioSeparacao ? [{ id: 'correios', label: 'Etiquetas Correios' }] : []),
+        ]}
+        active={subAba}
+        onChange={(id) => trocarSubAba(id as 'pdf' | 'buscar' | 'correios')}
+      />
+
       <div style={{ padding: isPhone ? 16 : 28, paddingBottom: isPhone ? 'calc(96px + env(safe-area-inset-bottom))' : 28 }}>
+        {subAba === 'correios' && canRelatorioSeparacao && <EtiquetasCorreios />}
+        {subAba !== 'correios' && (
         <div style={{ ...s.card, padding: isPhone ? 16 : s.card.padding }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--gray-800)', marginBottom: 14 }}>Buscar pedidos do Bling</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--gray-800)', marginBottom: 14 }}>{subAba === 'pdf' ? 'Período dos pedidos' : 'Buscar pedidos do Bling'}</div>
           <div style={{ display: isPhone ? 'grid' : 'flex', gridTemplateColumns: '1fr', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
             <div style={{ width: isPhone ? '100%' : undefined }}>
               <label style={s.label}>Data inicio</label>
@@ -1378,32 +1409,23 @@ export default function VendasBlingPage() {
               <label style={s.label}>Data fim</label>
               <input style={{ ...s.input, width: isPhone ? '100%' : 160, minHeight: isPhone ? 42 : undefined }} type="date" value={dataFim} onChange={(e) => setPeriodoFim(e.target.value)} />
             </div>
-            <div style={{ width: isPhone ? '100%' : undefined }}>
+            {subAba === 'buscar' && <div style={{ width: isPhone ? '100%' : undefined }}>
               <label style={s.label}>Nº do pedido (opcional)</label>
               <input style={{ ...s.input, width: isPhone ? '100%' : 190, minHeight: isPhone ? 42 : undefined }} type="text" placeholder="Ex: 633 ou 630-635" title="Com o numero preenchido, as datas sao ignoradas e so esse(s) pedido(s) e consultado de novo no Bling" value={pedidosNumeros} onChange={(e) => setPedidosNumeros(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && canAtualizarVendas && !buscando) buscarVendas(); }} />
-            </div>
-            {canAtualizarVendas && (
+            </div>}
+            {subAba === 'buscar' && canAtualizarVendas && (
               <button style={{ ...s.btn, ...phoneButtonStyle, background: '#FF6900', color: '#fff', opacity: buscando ? 0.7 : 1 }} onClick={buscarVendas} disabled={buscando}>
                 {buscando ? 'Buscando...' : 'Buscar vendas'}
               </button>
             )}
-            {canRelatorioSeparacao && (
-              <button
-                type="button"
-                style={{ ...s.btn, ...phoneButtonStyle, background: manualAberto ? '#0f172a' : 'var(--white)', color: manualAberto ? '#fff' : 'var(--gray-800)', borderColor: '#cbd5e1', opacity: (carregandoPedidosManuais || carregandoSeparacao) ? 0.7 : 1 }}
-                onClick={toggleRelatorioManual}
-                disabled={carregandoPedidosManuais || carregandoSeparacao}
-              >
-                {carregandoPedidosManuais ? 'Carregando pedidos...' : 'Relatorio de Separacao - PDF'}
-              </button>
-            )}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 8 }}>
+          {subAba === 'buscar' && <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 8 }}>
             {pedidosNumeros.trim() ? 'Com o numero do pedido preenchido, as datas sao ignoradas. ' : ''}A busca agora traz pedidos concluidos e cancelados. Frete padrao atual: {fmtMoney(defaults.fretePadrao)} · Taxa padrao: {fmtPercent(defaults.taxaPadraoPct)}
-          </div>
+          </div>}
         </div>
+        )}
 
-        {manualAberto && canRelatorioSeparacao && (
+        {subAba === 'pdf' && manualAberto && canRelatorioSeparacao && (
           <div style={{ ...s.card, padding: isPhone ? 16 : s.card.padding, borderColor: '#dbeafe', background: '#f8fbff' }}>
             <div style={{ display: isPhone ? 'grid' : 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 14 }}>
               <div style={{ minWidth: 0 }}>
@@ -1911,7 +1933,7 @@ export default function VendasBlingPage() {
           </div>
         )}
 
-        {relatorioSeparacao && (
+        {subAba === 'pdf' && relatorioSeparacao && (
           <div style={{ ...s.card, padding: isPhone ? 16 : s.card.padding, borderColor: '#bfdbfe', background: '#f8fbff' }}>
             <div style={{ display: isPhone ? 'grid' : 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 14 }}>
               <div style={{ minWidth: 0 }}>
@@ -2117,12 +2139,13 @@ export default function VendasBlingPage() {
           </div>
         )}
 
-        {buscouSeparacao && !relatorioSeparacao && (
+        {subAba === 'pdf' && buscouSeparacao && !relatorioSeparacao && (
           <div style={{ ...s.card, borderColor: '#fecaca', background: '#fff7f7', color: '#b91c1c' }}>
             Nao foi possivel carregar o Relatorio de Separacao agora.
           </div>
         )}
 
+        {subAba === 'buscar' && (<>
         {cancelPendentes.length > 0 && (
           <div style={{ marginBottom: 24 }}>
             <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--red)', marginBottom: 12 }}>Cancelamentos pendentes - {cancelPendentes.length}</div>
@@ -2461,6 +2484,7 @@ export default function VendasBlingPage() {
         {buscou && pendentes.length === 0 && confirmados.length === 0 && sucataImportacao.length === 0 && naoAchados.length === 0 && cancelPendentes.length === 0 && cancelAprovados.length === 0 && cancelSemBaixa.length === 0 && cancelJaAplicados.length === 0 && cancelNaoAchados.length === 0 && (
           <div style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--gray-400)', fontSize: 14 }}>Nenhuma venda ou cancelamento encontrado no periodo.</div>
         )}
+        </>)}
       </div>
 
       {textoNfeModal ? (

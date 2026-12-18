@@ -81,6 +81,14 @@ export async function etiquetaSoMelhorEnvio(pedidoId: string, pedidoNum: string,
   }
 }
 
+// DANFE simplificada (100x150) do pedido, para ir junto da etiqueta dos Correios; null se nao houver nota autorizada
+export async function danfeSimplificadaPdf(pedidoId: string, pedidoNum: string, avisos: string[]): Promise<Buffer | null> {
+  const { nota } = await notaDoBling(pedidoId, avisos);
+  if (!nota) return null;
+  const vazio = { nome: '', logradouro: '', numero: '', complemento: '', bairro: '', cidade: '', uf: '', cep: '' };
+  return gerarPdfEtiquetaManual({ pedidoNum, remetente: { nome: '', linhas: [] }, destinatario: vazio, nota, somenteDanfe: true });
+}
+
 // Etiqueta comprada no Melhor Envio para este pedido (jpeg; se nao vier, o PDF original). Falha aqui nunca impede a nossa etiqueta.
 async function etiquetaDoMelhorEnvio(p: { chave?: string; nfNumero?: string; documento?: string; cep?: string }, pedidoNum: string, avisos: string[]) {
   const nada = { imagem: null as Buffer | null, pdf: null as Buffer | null };
@@ -161,7 +169,7 @@ async function lerNotaXml(pedidoId: string, xml: string) {
 }
 
 // Nota do pedido direto do Bling; sem ela volta o motivo.
-async function notaDoBling(pedidoId: string, avisos: string[]): Promise<{ nota: DadosNota | null; motivo: string }> {
+export async function notaDoBling(pedidoId: string, avisos: string[]): Promise<{ nota: DadosNota | null; motivo: string }> {
   try {
     const { blingReq } = await import('../routes/bling');
     const pedido: any = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data;

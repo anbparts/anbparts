@@ -7,9 +7,10 @@ import { listarEtiquetaTransporteLog, lerEtiquetaTransporteLog } from '../lib/et
 import { magaluReqBruto } from '../lib/magalu-api';
 import { diagnosticoEtiquetaShopee, etiquetaMagalu, etiquetaMercadoLivre, etiquetaShopee } from '../lib/etiqueta-transporte';
 import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-manual';
-import { dadosPostagemDoPedido } from '../lib/etiqueta-manual';
+import { dadosPostagemDoPedido, danfeSimplificadaPdf } from '../lib/etiqueta-manual';
 import { calcularFreteME } from '../lib/melhorenvio';
-import { avisoToken, cancelarPrePostagem, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem } from '../lib/correios-api';
+import { etiquetaCorreios100x150 } from '../lib/correios-pdf';
+import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem } from '../lib/correios-api';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
@@ -285,8 +286,15 @@ etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
       pedidoExternoOrigem: tx(dados.pedidoNum).slice(0, 25), canalExternoOrigem: 'SISTEMAANB',
     };
     const r = await criarPrePostagemComEtiqueta(corpo);
-    await salvarPrePostagem({ pedidoId, pedidoNum: dados.pedidoNum, servico: rotulo, preco: opcao.preco, idPrePostagem: r.id, codigoObjeto: r.codigoObjeto, pdf: r.pdf }).catch((e: any) => avisos.push(`A etiqueta foi gerada, mas nao consegui registrar no sistema (${e?.message || e}). Guarde o PDF e o codigo do objeto.`));
-    res.json({ ok: true, pedidoNum: dados.pedidoNum, servico: rotulo, codigoObjeto: r.codigoObjeto, idPrePostagem: r.id, pdfBase64: r.pdf.toString('base64'), avisos, preco: opcao.preco });
+    // padrao da nossa impressora: etiqueta 100x150 + DANFE simplificada (se o recorte falhar, segue o PDF original dos Correios)
+    let pdfFinal: Buffer = r.pdf;
+    try {
+      const danfe = await danfeSimplificadaPdf(pedidoId, dados.pedidoNum, avisos).catch((e: any) => { avisos.push(`DANFE simplificada nao gerada: ${e?.message || e}`); return null; });
+      if (!danfe) avisos.push('Sem DANFE simplificada nesta etiqueta (pedido sem nota autorizada lida). Sem nota, os Correios exigem a DC-e.');
+      pdfFinal = await etiquetaCorreios100x150(r.pdf, danfe);
+    } catch (e: any) { avisos.push(`Nao consegui ajustar a etiqueta para 100x150 (${e?.message || e}); saiu o PDF original dos Correios.`); }
+    await salvarPrePostagem({ pedidoId, pedidoNum: dados.pedidoNum, servico: rotulo, preco: opcao.preco, idPrePostagem: r.id, codigoObjeto: r.codigoObjeto, pdf: pdfFinal }).catch((e: any) => avisos.push(`A etiqueta foi gerada, mas nao consegui registrar no sistema (${e?.message || e}). Guarde o PDF e o codigo do objeto.`));
+    res.json({ ok: true, pedidoNum: dados.pedidoNum, servico: rotulo, codigoObjeto: r.codigoObjeto, idPrePostagem: r.id, pdfBase64: pdfFinal.toString('base64'), avisos, preco: opcao.preco });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
@@ -307,6 +315,28 @@ etiquetasTransporteRouter.post('/correios/cancelar', async (req, res) => {
     if (!pedidoId) return res.status(400).json({ ok: false, error: 'Informe o pedido.' });
     res.json({ ok: true, ...(await cancelarPrePostagem(pedidoId)) });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// Aba "Etiquetas Correios": lista, status no Correios, cancelamento e reimpressao por registro
+etiquetasTransporteRouter.get('/correios/lista', async (_req, res) => {
+  try { res.json({ ok: true, itens: await listarPrePostagens() }); }
+  catch (e: any) { res.status(500).json({ ok: false, error: String(e?.message || e) }); }
+});
+etiquetasTransporteRouter.post('/correios/status', async (req, res) => {
+  try { res.json({ ok: true, ...(await consultarStatusPrePostagem(Number(req.body?.id) || 0)) }); }
+  catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+etiquetasTransporteRouter.post('/correios/cancelar-registro', async (req, res) => {
+  try { res.json({ ok: true, ...(await cancelarPrePostagemPorId(Number(req.body?.id) || 0)) }); }
+  catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+etiquetasTransporteRouter.post('/correios/reimprimir-registro', async (req, res) => {
+  try {
+    const id = Number(req.body?.id) || 0;
+    const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "pedidoNum","codigoObjeto","pdfBase64" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
+    if (!r?.pdfBase64) return res.status(404).json({ ok: false, error: 'PDF desta etiqueta nao esta guardado.' });
+    res.json({ ok: true, pedidoNum: r.pedidoNum, codigoObjeto: r.codigoObjeto, pdfBase64: r.pdfBase64 });
+  } catch (e: any) { res.status(500).json({ ok: false, error: String(e?.message || e) }); }
 });
 
 // POST /etiquetas-transporte/shopee/diagnostico { orderSn } — o que a Shopee responde sobre os documentos desse pedido
