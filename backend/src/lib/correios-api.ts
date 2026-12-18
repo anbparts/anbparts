@@ -102,7 +102,7 @@ export async function cotarCorreios(p: { cepOrigem: string; cepDestino: string; 
       cepOrigem: p.cepOrigem, cepDestino: p.cepDestino, psObjeto: String(g), tpObjeto: '2',
       comprimento: String(Math.ceil(p.pacote.comprimentoCm)), largura: String(Math.ceil(p.pacote.larguraCm)), altura: String(Math.ceil(p.pacote.alturaCm)),
       ...(t.contrato && t.dr != null ? { nuContrato: t.contrato, nuDR: String(t.dr) } : {}),
-      ...(p.valorDeclarado && p.valorDeclarado > 0 ? { vlDeclarado: p.valorDeclarado.toFixed(2) } : {}),
+      // sem vlDeclarado: os Correios exigem o servico adicional de Valor Declarado junto (ERP-052); o preco sai sem ele
     });
     const [preco, prazo] = await Promise.all([
       chamar(`${HOST_CORREIOS}/preco/v1/nacional/${codigo}?${q}`, { headers: cab }),
