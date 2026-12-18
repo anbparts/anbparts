@@ -149,3 +149,51 @@ export async function criarPrePostagemComEtiqueta(corpo: any): Promise<{ id: str
   }
   throw new Error(`Pre-postagem ${id} criada (objeto ${codigoObjeto || '?'}), mas a etiqueta nao ficou pronta: ${ultimo}`);
 }
+
+// ---- registro das pre-postagens geradas pelo sistema (reimpressao e cancelamento) ----
+let tabelaPre: Promise<void> | null = null;
+function garantirTabelaPre() {
+  if (!tabelaPre) {
+    tabelaPre = prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosPrePostagem" (
+      "id" SERIAL PRIMARY KEY, "pedidoId" TEXT NOT NULL, "pedidoNum" TEXT, "servico" TEXT, "preco" NUMERIC(12,2),
+      "idPrePostagem" TEXT NOT NULL, "codigoObjeto" TEXT, "status" TEXT NOT NULL DEFAULT 'ativa', "pdfBase64" TEXT,
+      "criadoEm" TIMESTAMPTZ NOT NULL DEFAULT now(), "canceladoEm" TIMESTAMPTZ)`)
+      .then(() => prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "CorreiosPrePostagem_pedido_idx" ON "CorreiosPrePostagem" ("pedidoId","status")`))
+      .then(() => undefined)
+      .catch((e) => { tabelaPre = null; throw e; });
+  }
+  return tabelaPre;
+}
+
+export async function salvarPrePostagem(p: { pedidoId: string; pedidoNum: string; servico: string; preco: number | null; idPrePostagem: string; codigoObjeto: string; pdf: Buffer }) {
+  await garantirTabelaPre();
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO "CorreiosPrePostagem" ("pedidoId","pedidoNum","servico","preco","idPrePostagem","codigoObjeto","pdfBase64") VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    p.pedidoId, p.pedidoNum, p.servico, p.preco, p.idPrePostagem, p.codigoObjeto, p.pdf.toString('base64'),
+  );
+}
+
+// etiqueta Correios ativa do pedido (sem o PDF, a menos que comPdf)
+export async function prePostagemAtiva(pedidoId: string, comPdf = false) {
+  await garantirTabelaPre();
+  const [r] = await prisma.$queryRawUnsafe<any[]>(
+    `SELECT "id","pedidoNum","servico","preco"::float AS preco,"idPrePostagem","codigoObjeto","criadoEm"::text AS "criadoEm"${comPdf ? ',"pdfBase64"' : ''}
+       FROM "CorreiosPrePostagem" WHERE "pedidoId"=$1 AND "status"='ativa' ORDER BY "id" DESC LIMIT 1`, pedidoId,
+  );
+  return r || null;
+}
+
+// cancela no Correios; so marca como cancelada no sistema se o Correios confirmar (ou disser que ja esta cancelada/expirada)
+export async function cancelarPrePostagem(pedidoId: string) {
+  const ativa = await prePostagemAtiva(pedidoId);
+  if (!ativa) throw new Error('Este pedido nao tem etiqueta Correios ativa.');
+  const cfg = await lerConfigCorreios();
+  if (!cfg.chavePrepostagem) throw new Error('Correios: salve a chave de acesso do cartao de postagem em Conf. Conexoes > Correios.');
+  const r = await chamar(`${HOST_CORREIOS}/prepostagem/v1/prepostagens/${encodeURIComponent(ativa.idPrePostagem)}`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${cfg.chavePrepostagem}`, Accept: 'application/json' },
+  });
+  const jaFora = /cancelad|expirad|nao encontrad|não encontrad/i.test(motivoCorreios(r));
+  if (!r.ok && !jaFora) throw new Error(`Os Correios nao cancelaram a pre-postagem (${motivoCorreios(r)}). Se o objeto ja foi postado, nao da mais para cancelar.`);
+  await prisma.$executeRawUnsafe(`UPDATE "CorreiosPrePostagem" SET "status"='cancelada', "canceladoEm"=now() WHERE "id"=$1`, ativa.id);
+  return { codigoObjeto: ativa.codigoObjeto, jaCancelada: !r.ok };
+}

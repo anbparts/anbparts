@@ -869,6 +869,7 @@ export default function VendasBlingPage() {
   type CotacaoPacote = { pesoKg: string; alturaCm: string; larguraCm: string; comprimentoCm: string };
   const [cotacao, setCotacao] = useState<{ pedidoId: number; fase: '' | 'dados' | 'cotar' | 'gerar'; dados: any; pacote: CotacaoPacote; resultado: any; erro: string } | null>(null);
   const numCot = (v: string) => Number(String(v || '').replace(',', '.')) || 0;
+  const [verTodasMe, setVerTodasMe] = useState(false);
 
   async function abrirCotacao() {
     if (pedidosManuaisSelecionados.length !== 1) { alert('Selecione somente 1 pedido para cotar o frete.'); return; }
@@ -918,8 +919,44 @@ export default function VendasBlingPage() {
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       baixarArquivoPdf(bytes, `etiqueta-correios-${String(d.pedidoNum || cotacao.pedidoId).replace(/[^\w.-]+/g, '-')}.pdf`);
-      setCotacao((c) => (c ? { ...c, fase: '', erro: '' } : c));
+      setCotacao((c) => (c ? { ...c, fase: '', erro: '', dados: c.dados ? { ...c.dados, correiosAtiva: { servico, codigoObjeto: d.codigoObjeto, criadoEm: new Date().toISOString() } } : c.dados } : c));
       alert(`Etiqueta ${servico} gerada. Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
+    } catch (e: any) {
+      setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
+    }
+  }
+
+  function baixarBase64Pdf(b64: string, nome: string) {
+    const bin = atob(String(b64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    baixarArquivoPdf(bytes, nome);
+  }
+
+  async function reimprimirCorreios() {
+    if (!cotacao) return;
+    setCotacao({ ...cotacao, fase: 'gerar', erro: '' });
+    try {
+      const r = await fetch(`${API}/etiquetas-transporte/correios/reimprimir`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pedidoId: cotacao.pedidoId }) });
+      const d = await parseJsonResponse(r);
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao reimprimir');
+      baixarBase64Pdf(d.pdfBase64, `etiqueta-correios-${String(d.pedidoNum || cotacao.pedidoId).replace(/[^\w.-]+/g, '-')}.pdf`);
+      setCotacao((c) => (c ? { ...c, fase: '' } : c));
+    } catch (e: any) {
+      setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
+    }
+  }
+
+  async function cancelarCorreios() {
+    if (!cotacao) return;
+    const ativa = cotacao.dados?.correiosAtiva;
+    if (!confirm(`Cancelar a pre-postagem ${ativa?.servico || ''} (objeto ${ativa?.codigoObjeto || ''}) nos Correios?\nDepois disso o pedido volta ao fluxo normal (Melhor Envio / etiqueta manual).`)) return;
+    setCotacao({ ...cotacao, fase: 'gerar', erro: '' });
+    try {
+      const r = await fetch(`${API}/etiquetas-transporte/correios/cancelar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pedidoId: cotacao.pedidoId }) });
+      const d = await parseJsonResponse(r);
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao cancelar');
+      setCotacao((c) => (c ? { ...c, fase: '', dados: c.dados ? { ...c.dados, correiosAtiva: null } : c.dados } : c));
     } catch (e: any) {
       setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
     }
@@ -1702,11 +1739,12 @@ export default function VendasBlingPage() {
         {cotacao && (() => {
           const ocupado = cotacao.fase !== '';
           const dados = cotacao.dados;
+          const ativa = dados?.correiosAtiva;
           const campoPacote = (chave: keyof CotacaoPacote, rotulo: string) => (
-            <label key={chave} style={{ display: 'grid', gap: 3, fontSize: 11.5, color: 'var(--gray-600)' }}>
+            <label key={chave} style={{ display: 'grid', gap: 2, fontSize: 11, color: 'var(--gray-600)' }}>
               {rotulo}
               <input
-                style={{ ...s.input, width: '100%', padding: '6px 8px' }}
+                style={{ ...s.input, width: '100%', padding: '5px 8px' }}
                 inputMode="decimal"
                 value={cotacao.pacote[chave]}
                 disabled={ocupado}
@@ -1714,100 +1752,110 @@ export default function VendasBlingPage() {
               />
             </label>
           );
-          const th: any = { textAlign: 'left', padding: '6px 8px', fontSize: 11, color: 'var(--gray-500)', borderBottom: '1px solid var(--border)' };
-          const td: any = { padding: '7px 8px', fontSize: 13, borderBottom: '1px solid var(--gray-100)' };
+          const th: any = { textAlign: 'left', padding: '4px 8px', fontSize: 10.5, color: 'var(--gray-500)', borderBottom: '1px solid var(--border)' };
+          const td: any = { padding: '4px 8px', fontSize: 12.5, borderBottom: '1px solid var(--gray-100)' };
           const me = cotacao.resultado?.melhorEnvio;
           const co = cotacao.resultado?.correios;
-          const meOrdenado = ((me?.opcoes || []) as any[]).slice().sort((a, b) => (a.preco ?? 1e9) - (b.preco ?? 1e9));
+          const meOrdenado = ((me?.opcoes || []) as any[]).filter((o) => o.preco != null && !o.erro).sort((a, b) => a.preco - b.preco);
+          const meVisiveis = verTodasMe ? meOrdenado : meOrdenado.slice(0, 6);
           const prazo = (d: any) => (d ? `${d} d.u.` : '—');
+          const dataHora = (v: any) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); };
+          const cep = (v: any) => String(v || '').replace(/^(\d{5})(\d{3})$/, '$1-$2');
           return (
-            <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1150, padding: 16 }}>
-              <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 760, maxHeight: '92vh', overflowY: 'auto', padding: 18, boxShadow: '0 20px 60px rgba(0,0,0,0.3)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1150, padding: 12 }}>
+              <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 1020, maxHeight: '94vh', overflowY: 'auto', padding: 16, boxShadow: '0 20px 60px rgba(0,0,0,0.3)', display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                   <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--gray-800)' }}>
                     Etiqueta Transporte{dados ? ` · Pedido #${dados.pedidoNum}` : ''}
+                    {dados ? <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--gray-600)' }}>{` · ${dados.cliente} · CEP ${cep(dados.cepOrigem)} → ${cep(dados.cepDestino)} · ${fmtMoney(dados.valor)}`}</span> : null}
                   </div>
-                  <button type="button" disabled={ocupado} onClick={() => setCotacao(null)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Fechar</button>
+                  <button type="button" disabled={ocupado} onClick={() => { setCotacao(null); setVerTodasMe(false); }} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Fechar</button>
                 </div>
                 {cotacao.fase === 'dados' ? <div style={{ fontSize: 13, color: 'var(--gray-600)' }}>Lendo o pedido...</div> : null}
+                {ativa ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 10, padding: '8px 12px' }}>
+                    <div style={{ fontSize: 13, color: '#166534' }}>
+                      <strong>Etiqueta Correios já gerada</strong> · {ativa.servico} · objeto <span style={{ fontFamily: 'monospace' }}>{ativa.codigoObjeto || '—'}</span> · {dataHora(ativa.criadoEm)}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button type="button" disabled={ocupado} onClick={reimprimirCorreios} style={{ ...s.btn, background: '#15803d', color: '#fff', opacity: ocupado ? 0.6 : 1 }}>Reimprimir</button>
+                      <button type="button" disabled={ocupado} onClick={cancelarCorreios} style={{ ...s.btn, background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', opacity: ocupado ? 0.6 : 1 }}>Cancelar pré-postagem</button>
+                    </div>
+                  </div>
+                ) : null}
+                {cotacao.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{cotacao.erro}</div> : null}
                 {dados ? (
-                  <>
-                    <div style={{ fontSize: 12.5, color: 'var(--gray-600)' }}>
-                      {dados.cliente} · destino CEP {String(dados.cepDestino || '').replace(/^(\d{5})(\d{3})$/, '$1-$2')} · origem CEP {String(dados.cepOrigem || '').replace(/^(\d{5})(\d{3})$/, '$1-$2')} · valor dos produtos {fmtMoney(dados.valor)}
-                    </div>
-                    <div style={{ border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                        <thead><tr><th style={th}>SKU</th><th style={th}>Qtd</th><th style={th}>Peso (kg)</th><th style={th}>Alt × Larg × Comp (cm)</th></tr></thead>
-                        <tbody>
-                          {(dados.itens || []).map((i: any, k: number) => (
-                            <tr key={`${i.sku}-${k}`}>
-                              <td style={{ ...td, fontFamily: 'monospace', color: 'var(--blue-500)', fontWeight: 700 }}>{i.sku || '—'}</td>
-                              <td style={td}>{i.quantidade}</td>
-                              <td style={td}>{i.encontrado && i.pesoKg ? i.pesoKg : <span style={{ color: '#b45309' }}>sem cadastro</span>}</td>
-                              <td style={td}>{i.encontrado && i.alturaCm ? `${i.alturaCm} × ${i.larguraCm} × ${i.comprimentoCm}` : <span style={{ color: '#b45309' }}>sem cadastro</span>}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Pacote (soma dos pesos, maior largura e comprimento, alturas empilhadas). Pode ajustar:</div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
-                      {campoPacote('pesoKg', 'Peso (kg)')}
-                      {campoPacote('alturaCm', 'Altura (cm)')}
-                      {campoPacote('larguraCm', 'Largura (cm)')}
-                      {campoPacote('comprimentoCm', 'Comprimento (cm)')}
-                    </div>
-                    <div>
+                  <div style={{ display: 'grid', gridTemplateColumns: isPhone ? '1fr' : '300px minmax(0, 1fr)', gap: 14, alignItems: 'start' }}>
+                    <div style={{ display: 'grid', gap: 8 }}>
+                      <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: '6px 8px', display: 'grid', gap: 3 }}>
+                        {(dados.itens || []).map((i: any, k: number) => (
+                          <div key={`${i.sku}-${k}`} style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                            <span><span style={{ fontFamily: 'monospace', color: 'var(--blue-500)', fontWeight: 700 }}>{i.sku || '—'}</span> ×{i.quantidade}</span>
+                            <span style={{ color: i.encontrado && i.pesoKg ? 'var(--gray-600)' : '#b45309' }}>
+                              {i.encontrado && i.pesoKg ? `${i.pesoKg} kg · ${i.alturaCm}×${i.larguraCm}×${i.comprimentoCm}` : 'sem peso/medidas'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+                        {campoPacote('pesoKg', 'Peso (kg)')}
+                        {campoPacote('alturaCm', 'Altura (cm)')}
+                        {campoPacote('larguraCm', 'Largura (cm)')}
+                        {campoPacote('comprimentoCm', 'Comprimento (cm)')}
+                      </div>
                       <button type="button" disabled={ocupado} onClick={cotarFrete} style={{ ...s.btn, background: '#0f172a', color: '#fff', opacity: ocupado ? 0.6 : 1 }}>
                         {cotacao.fase === 'cotar' ? 'Consultando preços...' : 'Cotar frete'}
                       </button>
                     </div>
-                  </>
-                ) : null}
-                {cotacao.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{cotacao.erro}</div> : null}
-                {cotacao.resultado ? (
-                  <>
-                    <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--gray-800)' }}>Correios · contrato ANB</div>
-                    {co?.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{co.erro}</div> : null}
-                    {co?.aviso ? <div style={{ fontSize: 12, color: '#a16207', whiteSpace: 'pre-wrap' }}>{co.aviso}</div> : null}
-                    {(co?.opcoes || []).length ? (
-                      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
-                        <thead><tr><th style={th}>Serviço</th><th style={th}>Prazo</th><th style={th}>Preço</th><th style={th} /></tr></thead>
-                        <tbody>
-                          {(co.opcoes as any[]).map((o) => (
-                            <tr key={o.servico}>
-                              <td style={td}>{o.servico}{o.nome && o.nome.toUpperCase() !== o.servico ? <span style={{ color: 'var(--gray-500)' }}> · {o.nome}</span> : null}</td>
-                              <td style={td}>{prazo(o.prazoDias)}</td>
-                              <td style={{ ...td, fontWeight: 800 }}>{o.preco != null ? fmtMoney(o.preco) : <span style={{ color: '#b91c1c', fontWeight: 400, fontSize: 12 }}>{o.erro || 'sem preço'}</span>}</td>
-                              <td style={{ ...td, textAlign: 'right' }}>
-                                <button type="button" disabled={ocupado || o.preco == null} onClick={() => gerarEtiquetaCorreios(o.servico)} style={{ ...s.btn, background: '#15803d', color: '#fff', opacity: ocupado || o.preco == null ? 0.5 : 1 }}>
-                                  {cotacao.fase === 'gerar' ? 'Gerando...' : `Usar ${o.servico} e gerar etiqueta`}
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    ) : null}
-                    <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--gray-800)' }}>Melhor Envio</div>
-                    {me?.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{me.erro}</div> : null}
-                    {meOrdenado.length ? (
-                      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
-                        <thead><tr><th style={th}>Transportadora</th><th style={th}>Serviço</th><th style={th}>Prazo</th><th style={th}>Preço</th></tr></thead>
-                        <tbody>
-                          {meOrdenado.map((o) => (
-                            <tr key={o.id}>
-                              <td style={td}>{o.transportadora}</td>
-                              <td style={td}>{o.servico}</td>
-                              <td style={td}>{prazo(o.prazoDias)}</td>
-                              <td style={{ ...td, fontWeight: 800 }}>{o.preco != null && !o.erro ? fmtMoney(o.preco) : <span style={{ color: 'var(--gray-500)', fontWeight: 400, fontSize: 12 }}>{o.erro || 'indisponível'}</span>}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    ) : null}
-                    <div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>Melhor Envio: só consulta de preço; a etiqueta segue manual lá.</div>
-                  </>
+                    <div style={{ display: 'grid', gap: 8, minWidth: 0 }}>
+                      {!cotacao.resultado ? <div style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Confira peso e medidas e clique em Cotar frete.</div> : null}
+                      {cotacao.resultado ? (
+                        <>
+                          <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--gray-800)' }}>Correios · contrato ANB</div>
+                          {co?.erro ? <div style={{ fontSize: 12, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{co.erro}</div> : null}
+                          {co?.aviso ? <div style={{ fontSize: 11.5, color: '#a16207', whiteSpace: 'pre-wrap' }}>{co.aviso}</div> : null}
+                          {(co?.opcoes || []).length ? (
+                            <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
+                              <tbody>
+                                {(co.opcoes as any[]).map((o) => (
+                                  <tr key={o.servico}>
+                                    <td style={{ ...td, fontWeight: 700 }}>{o.servico}</td>
+                                    <td style={td}>{prazo(o.prazoDias)}</td>
+                                    <td style={{ ...td, fontWeight: 800 }}>{o.preco != null ? fmtMoney(o.preco) : <span style={{ color: '#b91c1c', fontWeight: 400, fontSize: 11.5 }}>{o.erro || 'sem preço'}</span>}</td>
+                                    <td style={{ ...td, textAlign: 'right' }}>
+                                      <button type="button" disabled={ocupado || o.preco == null || !!ativa} title={ativa ? 'Já existe etiqueta Correios gerada: reimprima ou cancele antes' : ''} onClick={() => gerarEtiquetaCorreios(o.servico)} style={{ ...s.btn, padding: '5px 10px', background: '#15803d', color: '#fff', opacity: ocupado || o.preco == null || ativa ? 0.45 : 1 }}>
+                                        {cotacao.fase === 'gerar' ? 'Gerando...' : `Gerar ${o.servico}`}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          ) : null}
+                          <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--gray-800)' }}>Melhor Envio <span style={{ fontWeight: 400, fontSize: 11, color: 'var(--gray-500)' }}>(só consulta; etiqueta manual lá)</span></div>
+                          {me?.erro ? <div style={{ fontSize: 12, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{me.erro}</div> : null}
+                          {meVisiveis.length ? (
+                            <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
+                              <tbody>
+                                {meVisiveis.map((o) => (
+                                  <tr key={o.id}>
+                                    <td style={td}>{o.transportadora} <span style={{ color: 'var(--gray-500)' }}>{o.servico}</span></td>
+                                    <td style={td}>{prazo(o.prazoDias)}</td>
+                                    <td style={{ ...td, fontWeight: 800 }}>{fmtMoney(o.preco)}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          ) : null}
+                          {meOrdenado.length > 6 ? (
+                            <button type="button" onClick={() => setVerTodasMe((v) => !v)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--blue-500)', fontSize: 12, textAlign: 'left', padding: 0 }}>
+                              {verTodasMe ? 'Mostrar só as 6 mais baratas' : `Mostrar todas (${meOrdenado.length})`}
+                            </button>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
                 ) : null}
               </div>
             </div>

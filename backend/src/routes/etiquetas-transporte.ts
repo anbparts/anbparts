@@ -9,7 +9,7 @@ import { diagnosticoEtiquetaShopee, etiquetaMagalu, etiquetaMercadoLivre, etique
 import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-manual';
 import { dadosPostagemDoPedido } from '../lib/etiqueta-manual';
 import { calcularFreteME } from '../lib/melhorenvio';
-import { avisoToken, cotarCorreios, criarPrePostagemComEtiqueta } from '../lib/correios-api';
+import { avisoToken, cancelarPrePostagem, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem } from '../lib/correios-api';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
@@ -57,12 +57,15 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
     const shopeePorSn = new Map<string, string>(); // order_sn -> numero do pedido no sistema
     const mlPorRef = new Map<string, string>();    // id do pedido no ML -> numero do pedido no sistema
     const manuais: { id: string; pedidoNum: string; origem?: string }[] = [];
+    const jaCorreios = new Map<string, { pedidoNum: string; pdfBase64: string }>(); // pedidos com etiqueta Correios ativa: reimprime a que ja geramos
     const idPorRefML = new Map<string, string>();  // id do pedido no ML -> id do pedido no Bling
     const magaluPorCodigo = new Map<string, string>(); // codigo do pedido no Magalu -> numero do pedido no sistema
     for (const id of ids) {
       const r = porId.get(id);
       const num = r?.numero || id;
       if (!r) { ignorados.push({ pedidoNum: num, motivo: 'Pedido nao encontrado na base local (atualize a lista).' }); continue; }
+      const guardada = await prePostagemAtiva(id, true).catch(() => null);
+      if (guardada?.pdfBase64) { jaCorreios.set(id, { pedidoNum: num, pdfBase64: String(guardada.pdfBase64) }); continue; }
       if (!String(r.canal || '').trim() || /^manual$/i.test(String(r.canal).trim()) || ehNuvemshop(r.canal)) { manuais.push({ id, pedidoNum: num }); continue; }
       const shopee = ehShopee(r.canal);
       const ml = ehML(r.canal);
@@ -73,7 +76,7 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
       (shopee ? shopeePorSn : ml ? mlPorRef : magaluPorCodigo).set(sn, num);
       if (ml) idPorRefML.set(sn, id);
     }
-    if (!shopeePorSn.size && !mlPorRef.size && !magaluPorCodigo.size && !manuais.length) {
+    if (!shopeePorSn.size && !mlPorRef.size && !magaluPorCodigo.size && !manuais.length && !jaCorreios.size) {
       return res.status(400).json({ ok: false, error: 'Nenhum dos pedidos selecionados e da Shopee, do Mercado Livre, do Magalu (ou falta o numero da loja) ou manual.', ignorados });
     }
 
@@ -83,6 +86,7 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
 
     // 1 PDF por pedido (nao agrupa): cada pedido e' resolvido sozinho no seu marketplace.
     const arquivosPedido: { canal: string; pedidoNum: string; pdfBase64: string; total: number }[] = [];
+    jaCorreios.forEach((v) => arquivosPedido.push({ canal: 'Correios', pedidoNum: v.pedidoNum, pdfBase64: v.pdfBase64, total: 1 }));
     for (const [sn, pedidoNum] of Array.from(mlPorRef.entries())) {
       try {
         const r = await etiquetaMercadoLivre([sn]);
@@ -213,7 +217,8 @@ etiquetasTransporteRouter.post('/cotacao/dados', async (req, res) => {
     const ped = await cepDestinoDoPedido(pedidoId);
     const itens = await itensDoPedido(pedidoId);
     const origem = await remetenteEmpresa();
-    res.json({ ok: true, ...ped, cepOrigem: origem.cep, itens, pacote: pacoteSugerido(itens) });
+    const ativa = await prePostagemAtiva(pedidoId);
+    res.json({ ok: true, ...ped, cepOrigem: origem.cep, itens, pacote: pacoteSugerido(itens), correiosAtiva: ativa });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
@@ -247,6 +252,7 @@ etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
     const pacote = lerPacote(req.body?.pacote);
     if (!pedidoId || !['PAC', 'SEDEX'].includes(rotulo)) return res.status(400).json({ ok: false, error: 'Informe o pedido e o servico (PAC ou SEDEX).' });
     if (!pacoteValido(pacote)) return res.status(400).json({ ok: false, error: 'Preencha peso, altura, largura e comprimento (maiores que zero).' });
+    if (await prePostagemAtiva(pedidoId)) return res.status(409).json({ ok: false, error: 'Este pedido ja tem etiqueta Correios gerada. Reimprima ou cancele a pre-postagem antes de gerar outra.' });
     const avisos: string[] = [];
     const [dados, itens, origem] = await Promise.all([dadosPostagemDoPedido(pedidoId, avisos), itensDoPedido(pedidoId), remetenteEmpresa()]);
     if (origem.cep.length !== 8 || !origem.logradouro || !origem.cidade || !origem.uf) return res.status(400).json({ ok: false, error: 'Endereco da empresa incompleto no cadastro (Empresa > Dados Empresa > endereco completo).' });
@@ -279,7 +285,27 @@ etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
       pedidoExternoOrigem: tx(dados.pedidoNum).slice(0, 25), canalExternoOrigem: 'SISTEMAANB',
     };
     const r = await criarPrePostagemComEtiqueta(corpo);
+    await salvarPrePostagem({ pedidoId, pedidoNum: dados.pedidoNum, servico: rotulo, preco: opcao.preco, idPrePostagem: r.id, codigoObjeto: r.codigoObjeto, pdf: r.pdf }).catch((e: any) => avisos.push(`A etiqueta foi gerada, mas nao consegui registrar no sistema (${e?.message || e}). Guarde o PDF e o codigo do objeto.`));
     res.json({ ok: true, pedidoNum: dados.pedidoNum, servico: rotulo, codigoObjeto: r.codigoObjeto, idPrePostagem: r.id, pdfBase64: r.pdf.toString('base64'), avisos, preco: opcao.preco });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// POST /etiquetas-transporte/correios/reimprimir { pedidoId } -> PDF guardado da etiqueta Correios ativa
+etiquetasTransporteRouter.post('/correios/reimprimir', async (req, res) => {
+  try {
+    const pedidoId = String(Number(req.body?.pedidoId) || '');
+    const ativa = pedidoId ? await prePostagemAtiva(pedidoId, true) : null;
+    if (!ativa?.pdfBase64) return res.status(404).json({ ok: false, error: 'Este pedido nao tem etiqueta Correios guardada.' });
+    res.json({ ok: true, pedidoNum: ativa.pedidoNum, codigoObjeto: ativa.codigoObjeto, pdfBase64: ativa.pdfBase64 });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// POST /etiquetas-transporte/correios/cancelar { pedidoId } -> cancela a pre-postagem no Correios; o pedido volta ao fluxo normal (Melhor Envio / manual)
+etiquetasTransporteRouter.post('/correios/cancelar', async (req, res) => {
+  try {
+    const pedidoId = String(Number(req.body?.pedidoId) || '');
+    if (!pedidoId) return res.status(400).json({ ok: false, error: 'Informe o pedido.' });
+    res.json({ ok: true, ...(await cancelarPrePostagem(pedidoId)) });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
