@@ -10,6 +10,8 @@ import { monitorMercadoLivreMe, monitorMercadoPagoMe } from '../routes/mercado-l
 import { monitorGoogleDriveChecar } from '../routes/google-drive';
 import { nuvemReq } from '../routes/nuvemshop';
 import { getOlxConfig } from '../routes/olx';
+import { conectadoME, lerConfigME, ultimosEnviosME } from './melhorenvio';
+import { HOST_CORREIOS, lerConfigCorreios } from './correios-api';
 
 export type StatusConexao = 'ok' | 'erro' | 'nao_configurado';
 export type ResultadoConexao = {
@@ -162,6 +164,38 @@ const CHECAGENS: Checagem[] = [
       if (r.status === 401 || r.status === 403) throw new Error('A OLX recusou o token (vencido ou revogado). Reconecte em Conf. OLX: sem isso o chat, o status dos anuncios e as vendas deixam de chegar.');
       if (!r.ok) throw new Error(`OLX respondeu ${r.status}`);
       return { configurado: true, detalhe: 'Conectado', aviso: 'A OLX nao documenta renovacao do token: se ele vencer, e preciso reconectar.' };
+    },
+  },
+  {
+    chave: 'correios', nome: 'Correios', telaConfig: '/conf-correios',
+    rodar: async () => {
+      const cfg = await lerConfigCorreios();
+      // chave de acesso do cartao de postagem (a que gera a etiqueta): vence em ate 180 dias, entao e' o que mais importa vigiar
+      if (cfg.chavePrepostagem) {
+        const r = await fetch(`${HOST_CORREIOS}/prepostagem/v1/prepostagens?page=0&size=1`, { headers: { Authorization: `Bearer ${cfg.chavePrepostagem}`, Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+        if (r.status === 401 || r.status === 403) throw new Error(`Correios recusaram a chave de acesso (HTTP ${r.status}): vencida ou revogada. Gere outra no portal CWS (Chaves de Acesso) e salve em Conf. Conexoes > Correios; sem isso nao sai etiqueta.`);
+        if (r.status >= 500) throw new Error(`Correios responderam HTTP ${r.status}`);
+        return { configurado: true, detalhe: `Chave do cartao de postagem ativa${cfg.numeroContrato ? ` · contrato ${cfg.numeroContrato}` : ''}`, aviso: cfg.chaveContrato ? undefined : 'Sem a chave do contrato (preco e prazo): a cotacao de PAC/SEDEX nao funciona.' };
+      }
+      if (!cfg.usuario || !cfg.codigoAcesso) return { configurado: false };
+      const r = await fetch(`${HOST_CORREIOS}/token/v1/autentica`, {
+        method: 'POST', headers: { Authorization: `Basic ${Buffer.from(`${cfg.usuario}:${cfg.codigoAcesso}`).toString('base64')}`, Accept: 'application/json' },
+      });
+      const j: any = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.token) throw new Error(`Correios recusaram o código de acesso (HTTP ${r.status}${Array.isArray(j?.msgs) ? ` - ${j.msgs.join(' | ')}` : ''})`);
+      return { configurado: true, detalhe: `CNPJ ${txt(j.cnpj) || cfg.usuario}` };
+    },
+  },
+  {
+    chave: 'melhor_envio', nome: 'Melhor Envio', telaConfig: '/config-melhorenvio',
+    rodar: async () => {
+      if (!(await conectadoME())) return { configurado: false };
+      await ultimosEnviosME();
+      const cfg = await lerConfigME();
+      const dias = cfg.expiraEm ? Math.floor((cfg.expiraEm.getTime() - Date.now()) / 86400000) : null;
+      // token colado do painel nao se renova sozinho: avisa antes de vencer
+      const aviso = !cfg.refreshToken && dias !== null && dias <= 15 ? `O token vence em ${Math.max(0, dias)} dia(s): gere outro no Melhor Envio e salve na aba.` : undefined;
+      return { configurado: true, detalhe: 'Conectado', aviso };
     },
   },
   {
