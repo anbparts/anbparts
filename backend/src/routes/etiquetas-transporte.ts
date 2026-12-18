@@ -7,6 +7,10 @@ import { listarEtiquetaTransporteLog, lerEtiquetaTransporteLog } from '../lib/et
 import { magaluReqBruto } from '../lib/magalu-api';
 import { diagnosticoEtiquetaShopee, etiquetaMagalu, etiquetaMercadoLivre, etiquetaShopee } from '../lib/etiqueta-transporte';
 import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-manual';
+import { dadosPostagemDoPedido } from '../lib/etiqueta-manual';
+import { calcularFreteME } from '../lib/melhorenvio';
+import { cotarCorreios, criarPrePostagemComEtiqueta } from '../lib/correios-api';
+import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
 
@@ -135,6 +139,148 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
   } catch (e: any) {
     res.status(502).json({ ok: false, error: String(e?.message || e) });
   }
+});
+
+// ---- Cotacao de frete de 1 pedido (Melhor Envio + Correios PAC/SEDEX) e etiqueta Correios por pre-postagem ----
+const tx = (v: any) => String(v ?? '').trim();
+const dg = (v: any) => tx(v).replace(/\D/g, '');
+const num = (v: any) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+
+// Endereco da empresa (cadastro em linhas: "Rua X, 123", "Bairro: y", "Cidade/Estado: Z - SP", "CEP: 00000-000")
+async function remetenteEmpresa() {
+  const geral: any = await getConfiguracaoGeral();
+  const linhas = tx(geral.empresaEnderecoCompleto).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const tira = (l: string) => l.replace(/^(endere[cç]o|bair{1,2}o|cidade\s*\/\s*estado|cidade|cep)\s*:\s*/i, '');
+  const cepLinha = linhas.find((l) => /\d{5}-?\s?\d{3}/.test(l)) || '';
+  const cep = dg(/\d{5}-?\s?\d{3}/.exec(cepLinha)?.[0]);
+  const [logr = '', numero = 'S/N', ...resto] = tira(linhas[0] || '').split(',').map((x) => x.trim());
+  const bairro = tira(linhas.find((l) => /^bair{1,2}o\s*:/i.test(l)) || linhas[1] || '');
+  const cidadeUf = tira(linhas.find((l) => /^cidade/i.test(l)) || linhas[2] || '');
+  const mUf = /[-\/,]\s*([A-Za-z]{2})\s*$/.exec(cidadeUf);
+  return {
+    nome: tx(geral.empresaRazaoSocial) || 'ANB PARTS LTDA', cnpj: dg(geral.empresaCnpj), cep,
+    logradouro: logr, numero: numero || 'S/N', complemento: resto.join(', '), bairro,
+    cidade: tx(cidadeUf.replace(/[-\/,]\s*[A-Za-z]{2}\s*$/, '')), uf: (mUf?.[1] || '').toUpperCase(),
+  };
+}
+
+const baseSku = (v: any) => tx(v).toUpperCase().replace(/-\d+$/, '');
+
+async function itensDoPedido(pedidoId: string) {
+  const itens = await prisma.$queryRawUnsafe<any[]>(`SELECT "sku","descricao","quantidade","valor","total" FROM "BlingPedidoItem" WHERE "pedidoId"=$1::bigint ORDER BY "id"`, pedidoId);
+  const bases = Array.from(new Set(itens.map((i) => baseSku(i.sku)).filter(Boolean)));
+  const pecas = bases.length
+    ? await prisma.$queryRawUnsafe<any[]>(`SELECT UPPER("idPeca") AS "idPeca","peso","largura","altura","profundidade" FROM "Peca" WHERE UPPER("idPeca") = ANY($1::text[])`, bases)
+    : [];
+  const porSku = new Map(pecas.map((p) => [String(p.idPeca), p]));
+  return itens.map((i) => {
+    const p = porSku.get(baseSku(i.sku));
+    return {
+      sku: tx(i.sku), descricao: tx(i.descricao), quantidade: Math.max(1, num(i.quantidade) || 1), valor: num(i.valor),
+      pesoKg: p ? num(p.peso) : 0, alturaCm: p ? num(p.altura) : 0, larguraCm: p ? num(p.largura) : 0, comprimentoCm: p ? num(p.profundidade) : 0, encontrado: !!p,
+    };
+  });
+}
+
+// pacote sugerido: soma dos pesos, maior largura/comprimento e alturas empilhadas
+function pacoteSugerido(itens: Awaited<ReturnType<typeof itensDoPedido>>) {
+  return {
+    pesoKg: Math.round(itens.reduce((t, i) => t + i.pesoKg * i.quantidade, 0) * 1000) / 1000,
+    alturaCm: Math.ceil(itens.reduce((t, i) => t + i.alturaCm * i.quantidade, 0)),
+    larguraCm: Math.ceil(itens.reduce((m, i) => Math.max(m, i.larguraCm), 0)),
+    comprimentoCm: Math.ceil(itens.reduce((m, i) => Math.max(m, i.comprimentoCm), 0)),
+  };
+}
+
+const lerPacote = (b: any) => ({
+  pesoKg: num(b?.pesoKg), alturaCm: num(b?.alturaCm), larguraCm: num(b?.larguraCm), comprimentoCm: num(b?.comprimentoCm),
+});
+const pacoteValido = (p: ReturnType<typeof lerPacote>) => p.pesoKg > 0 && p.alturaCm > 0 && p.larguraCm > 0 && p.comprimentoCm > 0;
+
+async function cepDestinoDoPedido(pedidoId: string) {
+  const [p] = await prisma.$queryRawUnsafe<any[]>(`SELECT "numero","clienteNome","entregaCep","totalProdutos","canal" FROM "BlingPedido" WHERE "id"=$1::bigint`, pedidoId);
+  if (!p) throw new Error('Pedido nao encontrado na base local (atualize a lista).');
+  let cep = dg(p.entregaCep);
+  if (cep.length !== 8) cep = dg((await dadosPostagemDoPedido(pedidoId, [])).destinatario.cep);
+  return { pedidoNum: tx(p.numero), cliente: tx(p.clienteNome), cepDestino: cep, valor: num(p.totalProdutos), canal: tx(p.canal) };
+}
+
+// POST /etiquetas-transporte/cotacao/dados { pedidoId } -> itens do pedido com peso/medidas do cadastro + pacote sugerido (a tela deixa editar)
+etiquetasTransporteRouter.post('/cotacao/dados', async (req, res) => {
+  try {
+    const pedidoId = String(Number(req.body?.pedidoId) || '');
+    if (!pedidoId) return res.status(400).json({ ok: false, error: 'Informe o pedido.' });
+    const ped = await cepDestinoDoPedido(pedidoId);
+    const itens = await itensDoPedido(pedidoId);
+    const origem = await remetenteEmpresa();
+    res.json({ ok: true, ...ped, cepOrigem: origem.cep, itens, pacote: pacoteSugerido(itens) });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// POST /etiquetas-transporte/cotacao { pedidoId, pacote, valorDeclarado } -> precos Melhor Envio (por transportadora) e Correios (PAC/SEDEX do contrato)
+etiquetasTransporteRouter.post('/cotacao', async (req, res) => {
+  try {
+    const pedidoId = String(Number(req.body?.pedidoId) || '');
+    const pacote = lerPacote(req.body?.pacote);
+    if (!pedidoId) return res.status(400).json({ ok: false, error: 'Informe o pedido.' });
+    if (!pacoteValido(pacote)) return res.status(400).json({ ok: false, error: 'Preencha peso, altura, largura e comprimento (maiores que zero).' });
+    const ped = await cepDestinoDoPedido(pedidoId);
+    const origem = await remetenteEmpresa();
+    if (origem.cep.length !== 8) return res.status(400).json({ ok: false, error: 'CEP da empresa nao encontrado no cadastro (Empresa > Dados Empresa > endereco completo).' });
+    if (ped.cepDestino.length !== 8) return res.status(400).json({ ok: false, error: 'Pedido sem CEP de entrega.' });
+    const valor = num(req.body?.valorDeclarado) || ped.valor;
+    const [me, correios] = await Promise.all([
+      calcularFreteME({ cepOrigem: origem.cep, cepDestino: ped.cepDestino, ...pacote, valorSegurado: valor })
+        .then((opcoes) => ({ opcoes, erro: '' })).catch((e: any) => ({ opcoes: [] as any[], erro: String(e?.message || e) })),
+      cotarCorreios({ cepOrigem: origem.cep, cepDestino: ped.cepDestino, pacote, valorDeclarado: valor })
+        .then((opcoes) => ({ opcoes, erro: '' })).catch((e: any) => ({ opcoes: [] as any[], erro: String(e?.message || e) })),
+    ]);
+    res.json({ ok: true, cepOrigem: origem.cep, cepDestino: ped.cepDestino, melhorEnvio: me, correios });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// POST /etiquetas-transporte/correios/gerar { pedidoId, servico:'PAC'|'SEDEX', pacote } -> cria a pre-postagem (contrato ANB) e devolve a etiqueta em PDF
+etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
+  try {
+    const pedidoId = String(Number(req.body?.pedidoId) || '');
+    const rotulo = tx(req.body?.servico).toUpperCase();
+    const pacote = lerPacote(req.body?.pacote);
+    if (!pedidoId || !['PAC', 'SEDEX'].includes(rotulo)) return res.status(400).json({ ok: false, error: 'Informe o pedido e o servico (PAC ou SEDEX).' });
+    if (!pacoteValido(pacote)) return res.status(400).json({ ok: false, error: 'Preencha peso, altura, largura e comprimento (maiores que zero).' });
+    const avisos: string[] = [];
+    const [dados, itens, origem] = await Promise.all([dadosPostagemDoPedido(pedidoId, avisos), itensDoPedido(pedidoId), remetenteEmpresa()]);
+    if (origem.cep.length !== 8 || !origem.logradouro || !origem.cidade || !origem.uf) return res.status(400).json({ ok: false, error: 'Endereco da empresa incompleto no cadastro (Empresa > Dados Empresa > endereco completo).' });
+    const valor = num(req.body?.valorDeclarado) || itens.reduce((t, i) => t + i.valor * i.quantidade, 0);
+    // codigo do servico no contrato (mesma busca da cotacao)
+    const cot = await cotarCorreios({ cepOrigem: origem.cep, cepDestino: dg(dados.destinatario.cep), pacote, valorDeclarado: valor });
+    const opcao = cot.find((o) => o.servico === rotulo);
+    if (!opcao?.codigo) return res.status(400).json({ ok: false, error: opcao?.erro || `${rotulo} nao encontrado no contrato.` });
+    const d = dados.destinatario;
+    const doc = dados.documento;
+    const corpo: any = {
+      remetente: {
+        nome: origem.nome, ...(origem.cnpj.length === 14 ? { cpfCnpj: origem.cnpj } : {}),
+        endereco: { cep: origem.cep, logradouro: origem.logradouro.slice(0, 50), numero: origem.numero.slice(0, 6), ...(origem.complemento ? { complemento: origem.complemento.slice(0, 30) } : {}), bairro: origem.bairro.slice(0, 30), cidade: origem.cidade.slice(0, 30), uf: origem.uf },
+      },
+      destinatario: {
+        nome: d.nome.slice(0, 50), ...(doc.length === 11 || doc.length === 14 ? { cpfCnpj: doc } : {}), ...(dados.email ? { email: dados.email.slice(0, 255) } : {}),
+        ...(dados.telefone ? { dddCelular: dados.telefone.ddd, celular: dados.telefone.numero.slice(-9) } : {}),
+        endereco: { cep: dg(d.cep), logradouro: d.logradouro.slice(0, 50), numero: (d.numero || 'S/N').slice(0, 6), ...(d.complemento ? { complemento: d.complemento.slice(0, 30) } : {}), bairro: d.bairro.slice(0, 30), cidade: d.cidade.slice(0, 30), uf: d.uf },
+      },
+      codigoServico: opcao.codigo,
+      pesoInformado: String(Math.max(1, Math.round(pacote.pesoKg * 1000))),
+      codigoFormatoObjetoInformado: '2',
+      alturaInformada: String(Math.max(2, Math.ceil(pacote.alturaCm))), larguraInformada: String(Math.max(11, Math.ceil(pacote.larguraCm))), comprimentoInformado: String(Math.max(16, Math.ceil(pacote.comprimentoCm))),
+      itensDeclaracaoConteudo: (itens.length ? itens : [{ descricao: 'Pecas para motocicleta', quantidade: 1, valor }]).map((i) => ({
+        conteudo: (tx(i.descricao) || 'Peca para motocicleta').slice(0, 60).padEnd(2, ' '), quantidade: String(Math.max(1, Math.round(i.quantidade))), valor: Math.max(0.01, i.valor).toFixed(2),
+      })),
+      cienteObjetoNaoProibido: '1',
+      ...(dados.chaveNFe.length === 44 ? { chaveNFe: dados.chaveNFe } : {}), ...(dados.numeroNF ? { numeroNotaFiscal: dg(dados.numeroNF).slice(0, 12) } : {}),
+      pedidoExternoOrigem: tx(dados.pedidoNum).slice(0, 25), canalExternoOrigem: 'SISTEMAANB',
+    };
+    const r = await criarPrePostagemComEtiqueta(corpo);
+    res.json({ ok: true, pedidoNum: dados.pedidoNum, servico: rotulo, codigoObjeto: r.codigoObjeto, idPrePostagem: r.id, pdfBase64: r.pdf.toString('base64'), avisos, preco: opcao.preco });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
 // POST /etiquetas-transporte/shopee/diagnostico { orderSn } — o que a Shopee responde sobre os documentos desse pedido

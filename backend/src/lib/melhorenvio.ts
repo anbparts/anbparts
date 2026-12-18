@@ -1,9 +1,9 @@
 // Melhor Envio: conexao por token de acesso gerado no painel (ou aplicativo OAuth) e busca da etiqueta ja comprada no site.
-// So LE e imprime: nao cota, nao compra e nao gera etiqueta.
+// Le e imprime etiquetas ja compradas e cota o frete (shipping-calculate). Nao compra nem gera etiqueta.
 import { prisma } from './prisma';
 
 const BASE = 'https://melhorenvio.com.br';
-export const ESCOPOS = 'orders-read shipping-print';
+export const ESCOPOS = 'orders-read shipping-print shipping-calculate';
 const txt = (v: any) => String(v ?? '').trim();
 const digitos = (v: any) => txt(v).replace(/\D/g, '');
 
@@ -108,6 +108,34 @@ async function meJson(caminho: string): Promise<any> {
   const d: any = await r.json().catch(() => null);
   if (!r.ok) throw new Error(`Melhor Envio HTTP ${r.status}${d?.message ? ` - ${d.message}` : d?.error ? ` - ${d.error}` : ''}`);
   return d;
+}
+
+// Cotacao de frete (so consulta preco; nao compra). Exige a permissao shipping-calculate no token.
+export async function calcularFreteME(p: { cepOrigem: string; cepDestino: string; pesoKg: number; alturaCm: number; larguraCm: number; comprimentoCm: number; valorSegurado: number }) {
+  const c = await lerConfigME();
+  let token = c.accessToken;
+  if (c.refreshToken && (!token || (c.expiraEm && c.expiraEm.getTime() - Date.now() < 3600000))) token = await renovarME();
+  if (!token) throw new Error('Melhor Envio nao conectado (Conf. Conexoes > Melhor Envio).');
+  const corpo = JSON.stringify({
+    from: { postal_code: digitos(p.cepOrigem) }, to: { postal_code: digitos(p.cepDestino) },
+    package: { height: Math.max(2, Math.ceil(p.alturaCm)), width: Math.max(11, Math.ceil(p.larguraCm)), length: Math.max(16, Math.ceil(p.comprimentoCm)), weight: Math.max(0.01, p.pesoKg) },
+    options: { insurance_value: Math.max(0, p.valorSegurado), receipt: false, own_hand: false },
+  });
+  const pedir = (t: string) => fetch(`${BASE}/api/v2/me/shipment/calculate`, {
+    method: 'POST', signal: AbortSignal.timeout(30000), body: corpo,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, 'User-Agent': agente(c) },
+  });
+  let r = await pedir(token);
+  if (r.status === 401 && c.refreshToken) r = await pedir(await renovarME());
+  const d: any = await r.json().catch(() => null);
+  if (r.status === 401 || r.status === 403) throw new Error(`Melhor Envio recusou a cotacao (HTTP ${r.status}${d?.message ? ` - ${d.message}` : ''}). Falta a permissao shipping-calculate: refaca a autorizacao em Conf. Conexoes > Melhor Envio (ou gere o token com essa permissao).`);
+  if (!r.ok) throw new Error(`Melhor Envio HTTP ${r.status}${d?.message ? ` - ${d.message}` : d?.error ? ` - ${d.error}` : ''}`);
+  return (Array.isArray(d) ? d : []).map((o: any) => ({
+    id: o.id, servico: txt(o.name), transportadora: txt(o.company?.name),
+    preco: Number(String(o.custom_price ?? o.price ?? '').replace(',', '.')) || null,
+    prazoDias: Number(o.custom_delivery_time ?? o.delivery_time) || null,
+    erro: o.error ? txt(o.error) : '',
+  }));
 }
 
 const lista = (d: any): any[] => (Array.isArray(d) ? d : Array.isArray(d?.data) ? d.data : []);

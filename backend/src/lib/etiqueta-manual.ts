@@ -235,3 +235,36 @@ export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: str
   const pdf = await gerarPdfEtiquetaManual({ ...dados, imagemEtiqueta: me.imagem });
   return { pdfs: [{ nome: pedidoNum, pdf }], pedidoNum, avisos, faltaNota };
 }
+
+// Dados do pedido para a pre-postagem dos Correios: destinatario (entrega -> NF -> cadastro do contato) e chave da NF-e (se houver).
+export async function dadosPostagemDoPedido(pedidoId: string, avisos: string[]) {
+  const { blingReq } = await import('../routes/bling');
+  let pedido: any;
+  try { pedido = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data; }
+  catch (e: any) { throw new Error(`nao consegui ler o pedido no Bling (id ${pedidoId}): ${e?.message || e}`); }
+  if (!pedido?.id) throw new Error('Pedido nao encontrado no Bling.');
+  const nfId = Math.max(0, Number(pedido.notaFiscal?.id || 0));
+  let lida: Awaited<ReturnType<typeof lerNota>> = null;
+  if (nfId) {
+    try { lida = await lerNota(blingReq as any, nfId, avisos); }
+    catch (e: any) { avisos.push(`nao consegui ler a nota fiscal no Bling (id ${nfId}): ${e?.message || e}`); }
+  }
+  const nome = txt(pedido.transporte?.etiqueta?.nome) || txt(pedido.contato?.nome) || lida?.nota?.destNome || '';
+  let destinatario = enderecoJson(nome, pedido.transporte?.etiqueta);
+  if (!completo(destinatario) && lida?.xml) destinatario = enderecoXml(nome, bloco(bloco(lida.xml, 'dest'), 'enderDest'));
+  if (!completo(destinatario) && lida?.nf) destinatario = enderecoJson(nome, lida.nf.contato?.endereco);
+  let contato: any = null;
+  if (pedido.contato?.id) {
+    try { contato = (await blingReq(`/contatos/${pedido.contato.id}`) as any)?.data; } catch { /* segue sem o cadastro do contato */ }
+  }
+  if (!completo(destinatario) && contato) destinatario = enderecoJson(nome, contato?.endereco?.geral || contato?.endereco);
+  if (!completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
+  const bruto = digitos(contato?.celular || contato?.telefone);
+  const fone = bruto.length > 11 ? bruto.replace(/^55/, '') : bruto; // tira o DDI
+  return {
+    pedidoNum: txt(pedido.numero), destinatario,
+    documento: digitos(lida?.nota?.destDoc || pedido.contato?.numeroDocumento || contato?.numeroDocumento),
+    email: txt(contato?.email), telefone: fone.length >= 10 ? { ddd: fone.slice(0, 2), numero: fone.slice(2) } : null,
+    chaveNFe: digitos(lida?.nota?.chave), numeroNF: txt(lida?.nota?.numero),
+  };
+}

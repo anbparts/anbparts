@@ -865,6 +865,66 @@ export default function VendasBlingPage() {
   const [gerandoEtiquetaTransporte, setGerandoEtiquetaTransporte] = useState(false);
   const [etiquetasModal, setEtiquetasModal] = useState<{ pedidoId: number; pedidoNum: string; cliente: string; canal: string; marcado: boolean }[] | null>(null);
 
+  // Etiqueta Transporte (1 pedido): cota Melhor Envio + Correios (PAC/SEDEX do contrato). Escolhendo Correios, gera a pre-postagem e a etiqueta.
+  type CotacaoPacote = { pesoKg: string; alturaCm: string; larguraCm: string; comprimentoCm: string };
+  const [cotacao, setCotacao] = useState<{ pedidoId: number; fase: '' | 'dados' | 'cotar' | 'gerar'; dados: any; pacote: CotacaoPacote; resultado: any; erro: string } | null>(null);
+  const numCot = (v: string) => Number(String(v || '').replace(',', '.')) || 0;
+
+  async function abrirCotacao() {
+    if (pedidosManuaisSelecionados.length !== 1) { alert('Selecione somente 1 pedido para cotar o frete.'); return; }
+    const pedidoId = pedidosManuaisSelecionados[0];
+    setCotacao({ pedidoId, fase: 'dados', dados: null, pacote: { pesoKg: '', alturaCm: '', larguraCm: '', comprimentoCm: '' }, resultado: null, erro: '' });
+    try {
+      const r = await fetch(`${API}/etiquetas-transporte/cotacao/dados`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pedidoId }) });
+      const d = await parseJsonResponse(r);
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao ler o pedido');
+      const pk = d.pacote || {};
+      setCotacao((c) => (c ? { ...c, fase: '', dados: d, pacote: { pesoKg: pk.pesoKg ? String(pk.pesoKg) : '', alturaCm: pk.alturaCm ? String(pk.alturaCm) : '', larguraCm: pk.larguraCm ? String(pk.larguraCm) : '', comprimentoCm: pk.comprimentoCm ? String(pk.comprimentoCm) : '' } } : c));
+    } catch (e: any) {
+      setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
+    }
+  }
+
+  async function cotarFrete() {
+    if (!cotacao) return;
+    setCotacao({ ...cotacao, fase: 'cotar', erro: '', resultado: null });
+    try {
+      const pk = cotacao.pacote;
+      const r = await fetch(`${API}/etiquetas-transporte/cotacao`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pedidoId: cotacao.pedidoId, pacote: { pesoKg: numCot(pk.pesoKg), alturaCm: numCot(pk.alturaCm), larguraCm: numCot(pk.larguraCm), comprimentoCm: numCot(pk.comprimentoCm) } }),
+      });
+      const d = await parseJsonResponse(r);
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao cotar');
+      setCotacao((c) => (c ? { ...c, fase: '', resultado: d } : c));
+    } catch (e: any) {
+      setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
+    }
+  }
+
+  async function gerarEtiquetaCorreios(servico: 'PAC' | 'SEDEX') {
+    if (!cotacao) return;
+    if (!confirm(`Gerar a etiqueta dos Correios (${servico}) para o pedido #${cotacao.dados?.pedidoNum || ''}?\nIsso cria a pre-postagem no contrato da ANB.`)) return;
+    setCotacao({ ...cotacao, fase: 'gerar', erro: '' });
+    try {
+      const pk = cotacao.pacote;
+      const r = await fetch(`${API}/etiquetas-transporte/correios/gerar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pedidoId: cotacao.pedidoId, servico, pacote: { pesoKg: numCot(pk.pesoKg), alturaCm: numCot(pk.alturaCm), larguraCm: numCot(pk.larguraCm), comprimentoCm: numCot(pk.comprimentoCm) } }),
+      });
+      const d = await parseJsonResponse(r);
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao gerar a etiqueta');
+      const bin = atob(String(d.pdfBase64 || ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      baixarArquivoPdf(bytes, `etiqueta-correios-${String(d.pedidoNum || cotacao.pedidoId).replace(/[^\w.-]+/g, '-')}.pdf`);
+      setCotacao((c) => (c ? { ...c, fase: '', erro: '' } : c));
+      alert(`Etiqueta ${servico} gerada. Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
+    } catch (e: any) {
+      setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
+    }
+  }
+
   // Pedidos sem a nota pelo Bling: a tela pede o XML de cada um antes de gerar o PDF.
   const [xmlModal, setXmlModal] = useState<{
     unico?: { ids: number[]; numeros: string[] };
@@ -1402,7 +1462,16 @@ export default function VendasBlingPage() {
                   title="Gera o PDF 100x150 mm da etiqueta de transporte dos pedidos selecionados"
                   style={{ ...s.btn, ...phoneButtonStyle, background: '#1f2937', color: '#fff', opacity: (!pedidosManuaisSelecionados.length || gerandoEtiquetaTransporte) ? 0.5 : 1 }}
                 >
-                  {gerandoEtiquetaTransporte ? 'Gerando etiqueta...' : `Etiqueta Transporte (${pedidosManuaisSelecionados.length})`}
+                  {gerandoEtiquetaTransporte ? 'Gerando etiqueta...' : `Imp. Etiq. Transp (${pedidosManuaisSelecionados.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={abrirCotacao}
+                  disabled={pedidosManuaisSelecionados.length !== 1 || !!cotacao}
+                  title="Selecione 1 pedido: cota o frete no Melhor Envio e nos Correios (PAC/SEDEX do contrato) e deixa escolher"
+                  style={{ ...s.btn, ...phoneButtonStyle, background: '#0369a1', color: '#fff', opacity: pedidosManuaisSelecionados.length !== 1 ? 0.5 : 1 }}
+                >
+                  Etiqueta Transporte
                 </button>
               </div>
             </div>
@@ -1625,6 +1694,120 @@ export default function VendasBlingPage() {
                     {gerandoEtiquetaTransporte ? 'Gerando etiquetas...' : `Imprimir etiquetas (${marcados.length})`}
                   </button>
                 </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {cotacao && (() => {
+          const ocupado = cotacao.fase !== '';
+          const dados = cotacao.dados;
+          const campoPacote = (chave: keyof CotacaoPacote, rotulo: string) => (
+            <label key={chave} style={{ display: 'grid', gap: 3, fontSize: 11.5, color: 'var(--gray-600)' }}>
+              {rotulo}
+              <input
+                style={{ ...s.input, width: '100%', padding: '6px 8px' }}
+                inputMode="decimal"
+                value={cotacao.pacote[chave]}
+                disabled={ocupado}
+                onChange={(e) => setCotacao((c) => (c ? { ...c, pacote: { ...c.pacote, [chave]: e.target.value }, resultado: null } : c))}
+              />
+            </label>
+          );
+          const th: any = { textAlign: 'left', padding: '6px 8px', fontSize: 11, color: 'var(--gray-500)', borderBottom: '1px solid var(--border)' };
+          const td: any = { padding: '7px 8px', fontSize: 13, borderBottom: '1px solid var(--gray-100)' };
+          const me = cotacao.resultado?.melhorEnvio;
+          const co = cotacao.resultado?.correios;
+          const meOrdenado = ((me?.opcoes || []) as any[]).slice().sort((a, b) => (a.preco ?? 1e9) - (b.preco ?? 1e9));
+          const prazo = (d: any) => (d ? `${d} d.u.` : '—');
+          return (
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1150, padding: 16 }}>
+              <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 760, maxHeight: '92vh', overflowY: 'auto', padding: 18, boxShadow: '0 20px 60px rgba(0,0,0,0.3)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--gray-800)' }}>
+                    Etiqueta Transporte{dados ? ` · Pedido #${dados.pedidoNum}` : ''}
+                  </div>
+                  <button type="button" disabled={ocupado} onClick={() => setCotacao(null)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Fechar</button>
+                </div>
+                {cotacao.fase === 'dados' ? <div style={{ fontSize: 13, color: 'var(--gray-600)' }}>Lendo o pedido...</div> : null}
+                {dados ? (
+                  <>
+                    <div style={{ fontSize: 12.5, color: 'var(--gray-600)' }}>
+                      {dados.cliente} · destino CEP {String(dados.cepDestino || '').replace(/^(\d{5})(\d{3})$/, '$1-$2')} · origem CEP {String(dados.cepOrigem || '').replace(/^(\d{5})(\d{3})$/, '$1-$2')} · valor dos produtos {fmtMoney(dados.valor)}
+                    </div>
+                    <div style={{ border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                        <thead><tr><th style={th}>SKU</th><th style={th}>Qtd</th><th style={th}>Peso (kg)</th><th style={th}>Alt × Larg × Comp (cm)</th></tr></thead>
+                        <tbody>
+                          {(dados.itens || []).map((i: any, k: number) => (
+                            <tr key={`${i.sku}-${k}`}>
+                              <td style={{ ...td, fontFamily: 'monospace', color: 'var(--blue-500)', fontWeight: 700 }}>{i.sku || '—'}</td>
+                              <td style={td}>{i.quantidade}</td>
+                              <td style={td}>{i.encontrado && i.pesoKg ? i.pesoKg : <span style={{ color: '#b45309' }}>sem cadastro</span>}</td>
+                              <td style={td}>{i.encontrado && i.alturaCm ? `${i.alturaCm} × ${i.larguraCm} × ${i.comprimentoCm}` : <span style={{ color: '#b45309' }}>sem cadastro</span>}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Pacote (soma dos pesos, maior largura e comprimento, alturas empilhadas). Pode ajustar:</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
+                      {campoPacote('pesoKg', 'Peso (kg)')}
+                      {campoPacote('alturaCm', 'Altura (cm)')}
+                      {campoPacote('larguraCm', 'Largura (cm)')}
+                      {campoPacote('comprimentoCm', 'Comprimento (cm)')}
+                    </div>
+                    <div>
+                      <button type="button" disabled={ocupado} onClick={cotarFrete} style={{ ...s.btn, background: '#0f172a', color: '#fff', opacity: ocupado ? 0.6 : 1 }}>
+                        {cotacao.fase === 'cotar' ? 'Consultando preços...' : 'Cotar frete'}
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+                {cotacao.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{cotacao.erro}</div> : null}
+                {cotacao.resultado ? (
+                  <>
+                    <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--gray-800)' }}>Correios · contrato ANB</div>
+                    {co?.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{co.erro}</div> : null}
+                    {(co?.opcoes || []).length ? (
+                      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
+                        <thead><tr><th style={th}>Serviço</th><th style={th}>Prazo</th><th style={th}>Preço</th><th style={th} /></tr></thead>
+                        <tbody>
+                          {(co.opcoes as any[]).map((o) => (
+                            <tr key={o.servico}>
+                              <td style={td}>{o.servico}{o.nome && o.nome.toUpperCase() !== o.servico ? <span style={{ color: 'var(--gray-500)' }}> · {o.nome}</span> : null}</td>
+                              <td style={td}>{prazo(o.prazoDias)}</td>
+                              <td style={{ ...td, fontWeight: 800 }}>{o.preco != null ? fmtMoney(o.preco) : <span style={{ color: '#b91c1c', fontWeight: 400, fontSize: 12 }}>{o.erro || 'sem preço'}</span>}</td>
+                              <td style={{ ...td, textAlign: 'right' }}>
+                                <button type="button" disabled={ocupado || o.preco == null} onClick={() => gerarEtiquetaCorreios(o.servico)} style={{ ...s.btn, background: '#15803d', color: '#fff', opacity: ocupado || o.preco == null ? 0.5 : 1 }}>
+                                  {cotacao.fase === 'gerar' ? 'Gerando...' : `Usar ${o.servico} e gerar etiqueta`}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    ) : null}
+                    <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--gray-800)' }}>Melhor Envio</div>
+                    {me?.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{me.erro}</div> : null}
+                    {meOrdenado.length ? (
+                      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
+                        <thead><tr><th style={th}>Transportadora</th><th style={th}>Serviço</th><th style={th}>Prazo</th><th style={th}>Preço</th></tr></thead>
+                        <tbody>
+                          {meOrdenado.map((o) => (
+                            <tr key={o.id}>
+                              <td style={td}>{o.transportadora}</td>
+                              <td style={td}>{o.servico}</td>
+                              <td style={td}>{prazo(o.prazoDias)}</td>
+                              <td style={{ ...td, fontWeight: 800 }}>{o.preco != null && !o.erro ? fmtMoney(o.preco) : <span style={{ color: 'var(--gray-500)', fontWeight: 400, fontSize: 12 }}>{o.erro || 'indisponível'}</span>}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    ) : null}
+                    <div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>Melhor Envio: só consulta de preço; a etiqueta segue manual lá.</div>
+                  </>
+                ) : null}
               </div>
             </div>
           );
