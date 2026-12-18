@@ -16,13 +16,13 @@ confCorreiosRouter.use((req: any, res, next) => {
 async function lerConfig() {
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
     "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
-  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT, ADD COLUMN IF NOT EXISTS "chaveContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoPac" TEXT, ADD COLUMN IF NOT EXISTS "codigoSedex" TEXT, ADD COLUMN IF NOT EXISTS "drContrato" TEXT`);
   const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
-  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo), chavePrepostagem: txt(c?.chavePrepostagem) };
+  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo), chavePrepostagem: txt(c?.chavePrepostagem), chaveContrato: txt(c?.chaveContrato), codigoPac: txt(c?.codigoPac), codigoSedex: txt(c?.codigoSedex), drContrato: txt(c?.drContrato) };
 }
 
-type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string; chavePrepostagem: string };
-const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso, chaveConfigurada: !!c.chavePrepostagem });
+type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string; chavePrepostagem: string; chaveContrato: string; codigoPac: string; codigoSedex: string; drContrato: string };
+const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso, chaveConfigurada: !!c.chavePrepostagem, chaveContratoConfigurada: !!c.chaveContrato, codigoPac: c.codigoPac, codigoSedex: c.codigoSedex, drContrato: c.drContrato });
 
 confCorreiosRouter.get('/', async (_req, res, next) => {
   try { res.json(paraTela(await lerConfig())); } catch (e) { next(e); }
@@ -39,11 +39,15 @@ confCorreiosRouter.post('/', async (req, res, next) => {
       numeroContrato: txt(req.body?.numeroContrato).replace(/\D/g, ''),
       codigoAdministrativo: txt(req.body?.codigoAdministrativo).replace(/\D/g, ''),
       chavePrepostagem: txt(req.body?.chavePrepostagem) || atual.chavePrepostagem, // em branco mantem a salva; nunca volta pra tela
+      chaveContrato: txt(req.body?.chaveContrato) || atual.chaveContrato,
+      codigoPac: txt(req.body?.codigoPac).replace(/\D/g, ''),
+      codigoSedex: txt(req.body?.codigoSedex).replace(/\D/g, ''),
+      drContrato: txt(req.body?.drContrato).replace(/\D/g, ''),
     };
     await prisma.$executeRawUnsafe(
-      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo","chavePrepostagem") VALUES (1,$1,$2,$3,$4,$5,$6)
-       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","chavePrepostagem"=EXCLUDED."chavePrepostagem","atualizadoEm"=now()`,
-      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo, novo.chavePrepostagem,
+      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo","chavePrepostagem","chaveContrato","codigoPac","codigoSedex","drContrato") VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","chavePrepostagem"=EXCLUDED."chavePrepostagem","chaveContrato"=EXCLUDED."chaveContrato","codigoPac"=EXCLUDED."codigoPac","codigoSedex"=EXCLUDED."codigoSedex","drContrato"=EXCLUDED."drContrato","atualizadoEm"=now()`,
+      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo, novo.chavePrepostagem, novo.chaveContrato, novo.codigoPac, novo.codigoSedex, novo.drContrato,
     );
     res.json(paraTela(novo));
   } catch (e) { next(e); }

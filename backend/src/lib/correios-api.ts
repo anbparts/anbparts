@@ -8,11 +8,12 @@ const txt = (v: any) => String(v ?? '').trim();
 export async function lerConfigCorreios() {
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
     "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
-  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT, ADD COLUMN IF NOT EXISTS "chaveContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoPac" TEXT, ADD COLUMN IF NOT EXISTS "codigoSedex" TEXT, ADD COLUMN IF NOT EXISTS "drContrato" TEXT`);
   const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
   return {
     usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem),
     numeroContrato: txt(c?.numeroContrato), chavePrepostagem: txt(c?.chavePrepostagem),
+    chaveContrato: txt(c?.chaveContrato), codigoPac: txt(c?.codigoPac), codigoSedex: txt(c?.codigoSedex), drContrato: txt(c?.drContrato),
   };
 }
 
@@ -31,20 +32,29 @@ export const motivoCorreios = (r: { status: number; dados: any }) => {
 };
 
 // token do cartao de postagem (vale 24h; guarda em memoria ate perto de vencer)
-let cache: { token: string; contrato: string; dr: number; cnpj: string; expira: number } | null = null;
+let cache: { token: string; contrato: string; dr: number | null; cnpj: string; expira: number } | null = null;
+export let avisoToken = '';
 export async function tokenCartao() {
   if (cache && cache.expira - Date.now() > 10 * 60000) return cache;
+  avisoToken = '';
   const cfg = await lerConfigCorreios();
   if (!cfg.usuario || !cfg.codigoAcesso) throw new Error('Correios: salve o usuario e o codigo de acesso em Conf. Conexoes > Correios.');
   const basic = `Basic ${Buffer.from(`${cfg.usuario}:${cfg.codigoAcesso}`).toString('base64')}`;
   const cab = { Authorization: basic, Accept: 'application/json', 'Content-Type': 'application/json' };
-  const r = cfg.cartaoPostagem
-    ? await chamar(`${HOST_CORREIOS}/token/v1/autentica/cartaopostagem`, { method: 'POST', headers: cab, body: JSON.stringify({ numero: cfg.cartaoPostagem }) })
-    : await chamar(`${HOST_CORREIOS}/token/v1/autentica`, { method: 'POST', headers: cab });
-  if (!r.ok || !r.dados?.token) throw new Error(`Correios recusaram o usuario/codigo de acesso (${motivoCorreios(r)}).`);
+  // 1) login so com usuario + codigo de acesso (mostra se o problema e' nas credenciais)
+  const login = await chamar(`${HOST_CORREIOS}/token/v1/autentica`, { method: 'POST', headers: cab });
+  if (!login.ok || !login.dados?.token) throw new Error(`Correios recusaram o usuario/codigo de acesso no login (${motivoCorreios(login)}). Confira em Conf. Conexoes > Correios: usuario = login do Meu Correios (sem espacos) e codigo de acesso gerado em Gestao de acesso a APIs (CWS).`);
+  // 2) token do cartao de postagem (traz contrato e DR para o preco de contrato); se falhar, segue com o token simples
+  let r = login;
+  if (cfg.cartaoPostagem) {
+    const cartao = await chamar(`${HOST_CORREIOS}/token/v1/autentica/cartaopostagem`, { method: 'POST', headers: cab, body: JSON.stringify({ numero: cfg.cartaoPostagem }) });
+    if (cartao.ok && cartao.dados?.token) r = cartao;
+    else avisoToken = `Token do cartao ${cfg.cartaoPostagem} recusado (${motivoCorreios(cartao)}); usando o token simples (sem preco de contrato).`;
+  }
   const cp = r.dados.cartaoPostagem || {};
   const contrato = txt(cp.contrato) || txt(r.dados.contrato?.numero) || cfg.numeroContrato;
-  const dr = Number(cp.dr ?? r.dados.contrato?.dr ?? 0) || 0;
+  const drBruto = cp.dr ?? r.dados.contrato?.dr;
+  const dr = drBruto == null ? null : Number(drBruto); // sem DR (token simples) nao da pra pedir o preco de contrato
   const expira = Date.parse(txt(r.dados.expiraEm)) || Date.now() + 23 * 3600000;
   cache = { token: String(r.dados.token), contrato, dr, cnpj: txt(r.dados.cnpj) || cfg.usuario.replace(/\D/g, ''), expira };
   return cache;
@@ -73,8 +83,15 @@ async function servicosDoContrato(t: Awaited<ReturnType<typeof tokenCartao>>) {
 export type OpcaoCorreios = { servico: 'PAC' | 'SEDEX'; codigo: string; nome: string; preco: number | null; prazoDias: number | null; erro?: string };
 
 export async function cotarCorreios(p: { cepOrigem: string; cepDestino: string; pacote: PacoteFrete; valorDeclarado?: number }): Promise<OpcaoCorreios[]> {
-  const t = await tokenCartao();
-  const sv = await servicosDoContrato(t);
+  // Chave de acesso do contrato (Preco v3 + Prazo v3), se salva: dispensa o login com codigo de acesso. Codigos PAC/SEDEX vem da configuracao.
+  const cfg = await lerConfigCorreios();
+  const porChave = !!cfg.chaveContrato;
+  const t: { token: string; contrato: string; dr: number | null } = porChave
+    ? { token: cfg.chaveContrato, contrato: cfg.numeroContrato, dr: cfg.drContrato ? Number(cfg.drContrato) : null }
+    : await tokenCartao();
+  const sv = porChave
+    ? { pac: { codigo: cfg.codigoPac || '03298', descricao: 'PAC' }, sedex: { codigo: cfg.codigoSedex || '03220', descricao: 'SEDEX' }, todos: [] as string[] }
+    : await servicosDoContrato(t as Awaited<ReturnType<typeof tokenCartao>>);
   const cab = { Authorization: `Bearer ${t.token}`, Accept: 'application/json' };
   const g = Math.max(1, Math.round(p.pacote.pesoKg * 1000));
   const out: OpcaoCorreios[] = [];
@@ -84,7 +101,7 @@ export async function cotarCorreios(p: { cepOrigem: string; cepDestino: string; 
     const q = new URLSearchParams({
       cepOrigem: p.cepOrigem, cepDestino: p.cepDestino, psObjeto: String(g), tpObjeto: '2',
       comprimento: String(Math.ceil(p.pacote.comprimentoCm)), largura: String(Math.ceil(p.pacote.larguraCm)), altura: String(Math.ceil(p.pacote.alturaCm)),
-      ...(t.contrato ? { nuContrato: t.contrato, nuDR: String(t.dr) } : {}),
+      ...(t.contrato && t.dr != null ? { nuContrato: t.contrato, nuDR: String(t.dr) } : {}),
       ...(p.valorDeclarado && p.valorDeclarado > 0 ? { vlDeclarado: p.valorDeclarado.toFixed(2) } : {}),
     });
     const [preco, prazo] = await Promise.all([

@@ -1769,6 +1769,7 @@ export default function VendasBlingPage() {
                   <>
                     <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--gray-800)' }}>Correios · contrato ANB</div>
                     {co?.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{co.erro}</div> : null}
+                    {co?.aviso ? <div style={{ fontSize: 12, color: '#a16207', whiteSpace: 'pre-wrap' }}>{co.aviso}</div> : null}
                     {(co?.opcoes || []).length ? (
                       <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid var(--border)' }}>
                         <thead><tr><th style={th}>Serviço</th><th style={th}>Prazo</th><th style={th}>Preço</th><th style={th} /></tr></thead>

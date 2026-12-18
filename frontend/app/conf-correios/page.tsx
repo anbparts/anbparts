@@ -19,6 +19,11 @@ export default function ConfCorreiosPage() {
   const [contrato, setContrato] = useState('');
   const [codAdm, setCodAdm] = useState('');
   const [chave, setChave] = useState('');
+  const [chaveContrato, setChaveContrato] = useState('');
+  const [chaveContratoSalva, setChaveContratoSalva] = useState(false);
+  const [codPac, setCodPac] = useState('');
+  const [codSedex, setCodSedex] = useState('');
+  const [drContrato, setDrContrato] = useState('');
   const [chaveSalva, setChaveSalva] = useState(false);
   const [testeChave, setTesteChave] = useState<any>(null);
   const [configurado, setConfigurado] = useState(false);
@@ -27,13 +32,13 @@ export default function ConfCorreiosPage() {
   const [erro, setErro] = useState('');
   const [consulta, setConsulta] = useState<any>(null);
 
-  const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setChave(''); setChaveSalva(!!d.chaveConfigurada); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
+  const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setChave(''); setChaveSalva(!!d.chaveConfigurada); setChaveContrato(''); setChaveContratoSalva(!!d.chaveContratoConfigurada); setCodPac(d.codigoPac || ''); setCodSedex(d.codigoSedex || ''); setDrContrato(d.drContrato || ''); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
 
   useEffect(() => { api.confCorreios.get().then(aplicar).catch((e: any) => setErro(e.message)); }, []);
 
   async function salvar() {
     setOcupado('salvar'); setErro(''); setMsg('');
-    try { aplicar(await api.confCorreios.save({ usuario, codigoAcesso: codigo, cartaoPostagem: cartao, numeroContrato: contrato, codigoAdministrativo: codAdm, chavePrepostagem: chave })); setMsg('Salvo.'); }
+    try { aplicar(await api.confCorreios.save({ usuario, codigoAcesso: codigo, cartaoPostagem: cartao, numeroContrato: contrato, codigoAdministrativo: codAdm, chavePrepostagem: chave, chaveContrato, codigoPac: codPac, codigoSedex: codSedex, drContrato })); setMsg('Salvo.'); }
     catch (e: any) { setErro(e.message); }
     setOcupado('');
   }
@@ -78,6 +83,22 @@ export default function ConfCorreiosPage() {
           <div>
             <label style={rotulo}>Código administrativo</label>
             <input style={campo} value={codAdm} onChange={(e) => setCodAdm(e.target.value)} autoComplete="off" />
+          </div>
+          <div>
+            <label style={rotulo}>Chave de acesso do contrato (preço e prazo) {chaveContratoSalva ? '(salva)' : ''}</label>
+            <input style={campo} type="password" value={chaveContrato} onChange={(e) => setChaveContrato(e.target.value)} autoComplete="new-password" placeholder={chaveContratoSalva ? 'Deixe em branco para manter' : ''} />
+          </div>
+          <div>
+            <label style={rotulo}>Código do serviço PAC (contrato)</label>
+            <input style={campo} value={codPac} onChange={(e) => setCodPac(e.target.value)} autoComplete="off" placeholder="03298" />
+          </div>
+          <div>
+            <label style={rotulo}>Código do serviço SEDEX (contrato)</label>
+            <input style={campo} value={codSedex} onChange={(e) => setCodSedex(e.target.value)} autoComplete="off" placeholder="03220" />
+          </div>
+          <div>
+            <label style={rotulo}>DR do contrato (opcional)</label>
+            <input style={campo} value={drContrato} onChange={(e) => setDrContrato(e.target.value)} autoComplete="off" />
           </div>
           <div>
             <label style={rotulo}>Chave de acesso do cartão de postagem (pré-postagem) {chaveSalva ? '(salva)' : ''}</label>

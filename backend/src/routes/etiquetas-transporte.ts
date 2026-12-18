@@ -9,7 +9,7 @@ import { diagnosticoEtiquetaShopee, etiquetaMagalu, etiquetaMercadoLivre, etique
 import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-manual';
 import { dadosPostagemDoPedido } from '../lib/etiqueta-manual';
 import { calcularFreteME } from '../lib/melhorenvio';
-import { cotarCorreios, criarPrePostagemComEtiqueta } from '../lib/correios-api';
+import { avisoToken, cotarCorreios, criarPrePostagemComEtiqueta } from '../lib/correios-api';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
@@ -235,7 +235,7 @@ etiquetasTransporteRouter.post('/cotacao', async (req, res) => {
       cotarCorreios({ cepOrigem: origem.cep, cepDestino: ped.cepDestino, pacote, valorDeclarado: valor })
         .then((opcoes) => ({ opcoes, erro: '' })).catch((e: any) => ({ opcoes: [] as any[], erro: String(e?.message || e) })),
     ]);
-    res.json({ ok: true, cepOrigem: origem.cep, cepDestino: ped.cepDestino, melhorEnvio: me, correios });
+    res.json({ ok: true, cepOrigem: origem.cep, cepDestino: ped.cepDestino, melhorEnvio: me, correios: { ...correios, aviso: avisoToken } });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
