@@ -1327,7 +1327,7 @@ export default function DespesasPage() {
             <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink)' }}>
               Visualizacao <span style={{ fontSize: 12, color: 'var(--ink-muted)', fontWeight: 400 }}>- {filtradas.length} registros</span>
             </div>
-            <div style={{ display: 'flex', flexWrap: isCompact ? 'wrap' : 'nowrap', gap: 8, width: isCompact ? '100%' : 'auto', alignItems: 'center' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, width: isCompact ? '100%' : 'auto', flex: isCompact ? undefined : '1 1 0', minWidth: 0, justifyContent: isCompact ? 'flex-start' : 'flex-end', alignItems: 'center' }}>
               {modo === 'relatorio' && (
                 <>
                   <button
