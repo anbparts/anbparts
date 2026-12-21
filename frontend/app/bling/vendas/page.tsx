@@ -107,6 +107,7 @@ type SeparacaoItem = {
   fotoCapaNome?: string | null;
   textoNfe?: string | null;
   textoNfeTipo?: string | null;
+  trocaDe?: string | null;
 };
 
 type SeparacaoPedido = {
@@ -568,6 +569,8 @@ export default function VendasBlingPage() {
   const [defaults, setDefaults] = useState<Defaults>({ fretePadrao: 29.9, taxaPadraoPct: 17 });
   const [isPhone, setIsPhone] = useState(false);
   const [transportadorasConfig, setTransportadorasConfig] = useState<TransportadoraConfig[]>([]);
+  const [trocaEdit, setTrocaEdit] = useState<{ pedidoId: number; skuOriginal: string; valor: string } | null>(null);
+  const [trocaSalvando, setTrocaSalvando] = useState(false);
   const [pickerTransportador, setPickerTransportador] = useState<{ pedidoId: number; etapa: 'transportadoras' | 'observacoes'; transportadoraId?: number } | null>(null);
   const canAtualizarVendas = canProcessAction(user, 'bling_vendas', 'atualizar_vendas');
   const canRelatorioSeparacao = canProcessAction(user, 'bling_vendas', 'relatorio_separacao');
@@ -1176,6 +1179,103 @@ export default function VendasBlingPage() {
         )),
       };
     });
+  }
+
+  // Troca de SKU na separacao: o pedido/NF/ML seguem com o SKU vendido; o relatorio e o PDF mostram o SKU que vai ser enviado.
+  function linhaObsTroca(skuEnvio: string, skuOriginal: string) {
+    return `TROCA: enviar ${skuEnvio} no lugar de ${skuOriginal}.`;
+  }
+
+  function aplicarPedidoRemontado(pedidoId: number, novo: any, obsAdd?: string, obsRemove?: string) {
+    setRelatorioSeparacao((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        pedidos: prev.pedidos.map((pedido) => {
+          if (pedido.pedidoId !== pedidoId) return pedido;
+          let obs = String(pedido.observacoesInternas || '');
+          if (obsRemove) obs = obs.split('\n').filter((l) => l.trim() !== obsRemove).join('\n').trim();
+          if (obsAdd && !obs.includes(obsAdd)) obs = obs && obs !== '-' ? `${obs}\n${obsAdd}` : obsAdd;
+          return { ...pedido, itens: novo?.itens || pedido.itens, quantidadeItens: novo?.quantidadeItens ?? pedido.quantidadeItens, observacoesInternas: obs || null };
+        }),
+      };
+    });
+  }
+
+  async function aplicarTrocaSku() {
+    if (!trocaEdit) return;
+    const skuEnvio = trocaEdit.valor.trim().toUpperCase();
+    if (!skuEnvio) { alert('Informe o SKU que vai ser enviado.'); return; }
+    setTrocaSalvando(true);
+    try {
+      const response = await fetch(`${API}/bling/relatorio-separacao-manual/troca`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pedidoId: trocaEdit.pedidoId, skuOriginal: trocaEdit.skuOriginal, skuEnvio }),
+      });
+      const data = await parseJsonResponse(response);
+      if (!response.ok || !data.ok) { alert(data.error || 'Erro ao trocar o SKU'); return; }
+      aplicarPedidoRemontado(trocaEdit.pedidoId, data.pedido, linhaObsTroca(data.skuEnvio, data.skuOriginal));
+      if (!data.disponiveis) alert(`Atencao: nao ha unidade disponivel de ${data.skuEnvio} no estoque. A troca foi aplicada mesmo assim; confira o ajuste de estoque.`);
+      setTrocaEdit(null);
+    } catch (e: any) {
+      alert(`Erro: ${e.message}`);
+    } finally {
+      setTrocaSalvando(false);
+    }
+  }
+
+  async function desfazerTrocaSku(pedidoId: number, skuOriginal: string, skuEnvio: string) {
+    if (!confirm(`Voltar a separar ${skuOriginal} neste pedido?`)) return;
+    setTrocaSalvando(true);
+    try {
+      const response = await fetch(`${API}/bling/relatorio-separacao-manual/troca`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pedidoId, skuOriginal }),
+      });
+      const data = await parseJsonResponse(response);
+      if (!response.ok || !data.ok) { alert(data.error || 'Erro ao desfazer a troca'); return; }
+      aplicarPedidoRemontado(pedidoId, data.pedido, undefined, linhaObsTroca(skuEnvio, skuOriginal));
+    } catch (e: any) {
+      alert(`Erro: ${e.message}`);
+    } finally {
+      setTrocaSalvando(false);
+    }
+  }
+
+  function renderTrocaSku(pedido: SeparacaoPedido, item: SeparacaoItem) {
+    const skuOriginal = String(item.trocaDe || item.skuBase || '').trim();
+    if (!skuOriginal) return null;
+    const editando = trocaEdit && trocaEdit.pedidoId === pedido.pedidoId && trocaEdit.skuOriginal === skuOriginal;
+    return (
+      <div style={{ marginTop: 5, fontFamily: 'inherit', fontWeight: 500 }}>
+        {item.trocaDe && !editando ? (
+          <div style={{ fontSize: 10.5, color: '#b45309' }}>
+            Trocado de {item.trocaDe}{' '}
+            <button type="button" disabled={trocaSalvando} onClick={() => desfazerTrocaSku(pedido.pedidoId, String(item.trocaDe), String(item.skuBase || item.skuSistema))} style={{ border: 'none', background: 'none', padding: 0, color: '#b91c1c', textDecoration: 'underline', cursor: 'pointer', fontSize: 10.5 }}>desfazer</button>
+          </div>
+        ) : null}
+        {editando ? (
+          <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              autoFocus
+              style={{ ...s.input, padding: '4px 6px', fontSize: 11.5, width: 120 }}
+              value={trocaEdit!.valor}
+              placeholder="SKU a enviar"
+              onChange={(e) => setTrocaEdit({ ...trocaEdit!, valor: e.target.value })}
+              onKeyDown={(e) => { if (e.key === 'Enter') aplicarTrocaSku(); if (e.key === 'Escape') setTrocaEdit(null); }}
+            />
+            <button type="button" disabled={trocaSalvando} onClick={aplicarTrocaSku} style={{ border: '1px solid #bbf7d0', background: '#f0fdf4', color: '#15803d', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>{trocaSalvando ? '...' : 'Trocar'}</button>
+            <button type="button" disabled={trocaSalvando} onClick={() => setTrocaEdit(null)} style={{ border: '1px solid var(--border)', background: 'var(--white)', color: 'var(--gray-600)', borderRadius: 6, padding: '3px 8px', fontSize: 11, cursor: 'pointer' }}>x</button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => setTrocaEdit({ pedidoId: pedido.pedidoId, skuOriginal, valor: '' })} style={{ border: 'none', background: 'none', padding: 0, color: 'var(--blue-500)', textDecoration: 'underline', cursor: 'pointer', fontSize: 10.5 }}>
+            {item.trocaDe ? 'trocar de novo' : 'Trocar SKU'}
+          </button>
+        )}
+      </div>
+    );
   }
 
   function abrirPickerTransportador(pedidoId: number) {
@@ -2052,6 +2152,7 @@ export default function VendasBlingPage() {
                             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'flex-start' }}>
                               <div style={{ minWidth: 0 }}>
                                 <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, color: 'var(--blue-500)', fontWeight: 800 }}>{item.skuSistema || '-'}</div>
+                                {renderTrocaSku(pedido, item)}
                                 <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--gray-800)', lineHeight: 1.4 }}>{item.descricao || '-'}</div>
                               </div>
                               <div style={{ flex: '0 0 auto', border: '1px solid #dbeafe', borderRadius: 8, padding: '4px 8px', fontSize: 12, fontWeight: 800, color: 'var(--gray-800)' }}>
@@ -2107,7 +2208,7 @@ export default function VendasBlingPage() {
                         <tbody>
                           {pedido.itens.map((item) => (
                             <tr key={item.lineKey} style={{ borderTop: '1px solid var(--gray-100)', background: 'var(--white)' }}>
-                              <td style={{ padding: '8px 10px', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5, color: 'var(--blue-500)', fontWeight: 700 }}>{item.skuSistema || '-'}</td>
+                              <td style={{ padding: '8px 10px', fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5, color: 'var(--blue-500)', fontWeight: 700 }}>{item.skuSistema || '-'}{renderTrocaSku(pedido, item)}</td>
                               <td style={{ padding: '8px 10px', color: 'var(--gray-800)', lineHeight: 1.4 }}>{item.descricao || '-'}</td>
                               <td style={{ padding: '8px 10px', width: 50, fontFamily: 'JetBrains Mono, monospace', fontSize: 11.5, color: 'var(--gray-700)' }}>{item.quantidade}</td>
                               <td style={{ padding: '8px 10px', color: 'var(--gray-700)' }}>

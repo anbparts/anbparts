@@ -7011,8 +7011,38 @@ type SeparacaoPedidoRaw = {
     baseSku: string;
     descricao: string;
     quantidade: number;
+    trocaDe?: string | null;
   }>;
 };
+
+// Troca de SKU no relatorio de separacao: o pedido (e a nota/ML/Bling) continua com o SKU vendido, mas o relatorio e o PDF
+// mostram o SKU que de fato vai ser enviado. Nao mexe em estoque nem no pedido do Bling.
+let tabelaSeparacaoTrocaPronta = false;
+async function garantirTabelaSeparacaoTroca() {
+  if (tabelaSeparacaoTrocaPronta) return;
+  await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "SeparacaoTroca" (
+    "pedidoId" BIGINT NOT NULL,
+    "skuOriginal" TEXT NOT NULL,
+    "skuEnvio" TEXT NOT NULL,
+    "criadoEm" TIMESTAMP(3) NOT NULL DEFAULT now(),
+    PRIMARY KEY ("pedidoId","skuOriginal")
+  )`);
+  tabelaSeparacaoTrocaPronta = true;
+}
+
+async function carregarTrocasSeparacao(pedidoIds: number[]): Promise<Map<string, string>> {
+  const mapa = new Map<string, string>();
+  if (!pedidoIds.length) return mapa;
+  try {
+    await garantirTabelaSeparacaoTroca();
+    const rows = await prisma.$queryRawUnsafe<Array<{ pedidoId: string; skuOriginal: string; skuEnvio: string }>>(
+      `SELECT "pedidoId"::text AS "pedidoId", "skuOriginal", "skuEnvio" FROM "SeparacaoTroca" WHERE "pedidoId" = ANY($1::bigint[])`,
+      pedidoIds.map(String),
+    );
+    for (const r of rows) mapa.set(`${r.pedidoId}|${getBaseSku(r.skuOriginal)}`, getBaseSku(r.skuEnvio));
+  } catch (e: any) { console.error('[separacao-troca] leitura falhou:', e?.message || e); }
+  return mapa;
+}
 
 // Detalhe do pedido (GET /pedidos/vendas/:id) guardado em memoria: a LISTAGEM de pedidos (que ja precisa do nome do cliente)
 // o grava, e o RELATORIO de separacao o reaproveita em vez de chamar o Bling de novo. So volta ao Bling o pedido que
@@ -7113,6 +7143,7 @@ async function buildRelatorioSeparacaoFromPedidoIds(
   const pedidosRaw: SeparacaoPedidoRaw[] = [];
   const codigosSeparacao = new Set<string>();
   const consumirDevolvidos = await carregarItensDevolvidos();
+  const trocasSeparacao = await carregarTrocasSeparacao(pedidoIdsUnicos);
 
   for (const pedidoId of pedidoIdsUnicos) {
     const detalhe = await obterDetalhePedidoCache(pedidoId) as any;
@@ -7157,7 +7188,14 @@ async function buildRelatorioSeparacaoFromPedidoIds(
         ...item,
         quantidade: item.quantidade - consumirDevolvidos(pedidoId, pedidoNum, (idPeca) => [item.skuBling, item.idBling].filter(Boolean).some((codigo) => matchesSku(idPeca, codigo)), item.quantidade),
       }))
-      .filter((item: any) => item.quantidade > 0);
+      .filter((item: any) => item.quantidade > 0)
+      // troca de SKU pedida no relatorio: passa a separar o SKU de envio no lugar do vendido
+      .map((item: any) => {
+        const skuEnvio = trocasSeparacao.get(`${pedidoId}|${item.baseSku}`);
+        if (!skuEnvio || skuEnvio === item.baseSku) return item;
+        codigosSeparacao.add(skuEnvio);
+        return { ...item, trocaDe: item.baseSku, skuBling: skuEnvio, baseSku: skuEnvio, idBling: '', produtoId: null, descricao: '' };
+      });
 
     // Brindes adicionados ao pedido pelo relatorio de vendas (nao existem no pedido do Bling): entram na separacao.
     const brindes: any[] = await prisma.peca.findMany({
@@ -7307,6 +7345,7 @@ async function buildRelatorioSeparacaoFromPedidoIds(
         detranRelatorio,
         etiquetasDetranDisponiveis,
         pecaIdParaFoto: pecasSelecionadas[0]?.id || pecaReferencia?.id || null,
+        trocaDe: (item as any).trocaDe || null,
       });
 
       totaisGerais.totalItens += item.quantidade;
@@ -7566,6 +7605,49 @@ blingRouter.post('/relatorio-separacao-manual', async (req, res, next) => {
     });
 
     res.json(relatorio);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Troca de SKU de um item do pedido no relatorio de separacao. Devolve o pedido ja remontado com a troca aplicada.
+async function pedidoSeparacaoRemontado(pedidoId: number) {
+  const rel = await buildRelatorioSeparacaoFromPedidoIds([pedidoId], { onlyOpen: false, sortDirection: 'desc', filtros: { dataInicio: '', dataFim: '', status: 'Manual' } });
+  return (rel.pedidos || []).find((p: any) => Number(p.pedidoId) === pedidoId) || null;
+}
+
+blingRouter.post('/relatorio-separacao-manual/troca', async (req, res, next) => {
+  try {
+    const pedidoId = Number(req.body?.pedidoId || 0);
+    const skuOriginal = getBaseSku(req.body?.skuOriginal);
+    const skuEnvio = getBaseSku(req.body?.skuEnvio);
+    if (!pedidoId || !skuOriginal || !skuEnvio) return res.status(400).json({ ok: false, error: 'Informe o pedido, o SKU vendido e o SKU a enviar.' });
+    if (skuOriginal === skuEnvio) return res.status(400).json({ ok: false, error: 'O SKU a enviar e igual ao SKU vendido.' });
+
+    const pecas = (await listPecasForComparacaoByCodes([skuEnvio])).filter((peca: any) => matchesSku(peca.idPeca, skuEnvio));
+    if (!pecas.length) return res.status(404).json({ ok: false, error: `SKU ${skuEnvio} nao encontrado no estoque.` });
+    const disponiveis = pecas.filter((peca: any) => peca.disponivel && !peca.emPrejuizo).length;
+
+    await garantirTabelaSeparacaoTroca();
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "SeparacaoTroca" ("pedidoId","skuOriginal","skuEnvio") VALUES ($1::bigint,$2,$3)
+       ON CONFLICT ("pedidoId","skuOriginal") DO UPDATE SET "skuEnvio" = EXCLUDED."skuEnvio", "criadoEm" = now()`,
+      String(pedidoId), skuOriginal, skuEnvio,
+    );
+    res.json({ ok: true, skuOriginal, skuEnvio, disponiveis, pedido: await pedidoSeparacaoRemontado(pedidoId) });
+  } catch (e) {
+    next(e);
+  }
+});
+
+blingRouter.delete('/relatorio-separacao-manual/troca', async (req, res, next) => {
+  try {
+    const pedidoId = Number(req.body?.pedidoId || req.query?.pedidoId || 0);
+    const skuOriginal = getBaseSku(req.body?.skuOriginal || req.query?.skuOriginal);
+    if (!pedidoId || !skuOriginal) return res.status(400).json({ ok: false, error: 'Informe o pedido e o SKU vendido.' });
+    await garantirTabelaSeparacaoTroca();
+    await prisma.$executeRawUnsafe(`DELETE FROM "SeparacaoTroca" WHERE "pedidoId" = $1::bigint AND "skuOriginal" = $2`, String(pedidoId), skuOriginal);
+    res.json({ ok: true, skuOriginal, pedido: await pedidoSeparacaoRemontado(pedidoId) });
   } catch (e) {
     next(e);
   }
