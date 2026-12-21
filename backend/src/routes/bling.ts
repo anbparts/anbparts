@@ -7924,9 +7924,13 @@ export async function montarItensSyncVendas(dataInicio: string, dataFim: string,
         : 0;
       let fretePositivo = resolvePedidoFrete(pedido);
 
+      // Troca de SKU feita no relatorio de separacao: a baixa (e os indicadores por moto) seguem o SKU que foi enviado.
+      const trocasPedido = await carregarTrocasSeparacao([Number(pedidoId)]);
       const itensPedido = (pedido.itens || []).map((item: any) => {
-        const skuBling = item.produto?.codigo || item.codigo || item.sku || '';
-        const idBling = item.produto?.id ? `BL${String(item.produto.id).padStart(8, '0')}` : '';
+        const skuOriginalLinha = item.produto?.codigo || item.codigo || item.sku || '';
+        const skuTrocado = trocasPedido.get(`${pedidoId}|${getBaseSku(skuOriginalLinha)}`);
+        const skuBling = skuTrocado || skuOriginalLinha;
+        const idBling = !skuTrocado && item.produto?.id ? `BL${String(item.produto.id).padStart(8, '0')}` : '';
         const quantidade = Math.max(1, Math.round(toNumber(item.quantidade, 1)));
         const totalItem = roundMoney(
           toNumber(item.valorTotal ?? item.total ?? item.valorTotalItem, 0),
