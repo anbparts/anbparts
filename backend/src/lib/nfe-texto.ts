@@ -50,20 +50,26 @@ export function posicaoDaEtiqueta(etiqueta: string | null | undefined): number |
 
 // Uma peça pode ter mais de uma etiqueta ("SP...005/SP...006" — ex.: bloco do motor + cabeçote).
 // Devolve o tipo de cada etiqueta, na ordem, ignorando as que não resolvem.
-export function tiposDaEtiqueta(etiqueta: string | null | undefined): string[] {
+// bases: cartelas da moto (atual + antigas). Com bases, so conta como cartela a etiqueta cuja base e uma delas
+// (uma avulsa pode coincidir nos 3 ultimos digitos). Sem bases (moto sem cartela cadastrada): so a posicao.
+export function tiposDaEtiqueta(etiqueta: string | null | undefined, bases?: Set<string> | null): string[] {
   return String(etiqueta || '')
     .split('/')
-    .map((e) => posicaoDaEtiqueta(e))
-    .map((pos) => (pos ? tipoPorPosicao(pos) : null))
+    .map((e) => {
+      const pos = posicaoDaEtiqueta(e);
+      if (!pos) return null;
+      if (bases && bases.size > 0 && !bases.has(String(e).trim().toUpperCase().slice(0, -3))) return null;
+      return tipoPorPosicao(pos);
+    })
     .filter((t): t is string => !!t);
 }
 
 // Resolve o tipo da peça: avulsa pelo tipoPecaAvulsa; cartela pelas etiquetas, preferindo o
 // primeiro tipo que tenha template ativo (senão o primeiro tipo resolvido).
-export function resolverTipoPecaNfe(peca: any, templates?: Map<string, string>): string | null {
+export function resolverTipoPecaNfe(peca: any, templates?: Map<string, string>, bases?: Set<string> | null): string | null {
   const avulsa = String(peca?.tipoPecaAvulsa || '').trim();
   if (avulsa && DETRAN_TIPOS.includes(avulsa)) return avulsa;
-  const tipos = tiposDaEtiqueta(peca?.detranEtiqueta);
+  const tipos = tiposDaEtiqueta(peca?.detranEtiqueta, bases);
   return tipos.find((t) => templates?.has(t)) || tipos[0] || null;
 }
 

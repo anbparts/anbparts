@@ -7381,8 +7381,8 @@ async function buildRelatorioSeparacaoFromPedidoIds(
 }
 
 // Resolve o tipo DETRAN de uma peça: avulsa pelo tipoPecaAvulsa, cartela pela posição da etiqueta.
-function resolveTipoPecaDetran(peca: any, templates?: Map<string, string>): string | null {
-  return resolverTipoPecaNfe(peca, templates);
+function resolveTipoPecaDetran(peca: any, templates?: Map<string, string>, bases?: Set<string> | null): string | null {
+  return resolverTipoPecaNfe(peca, templates, bases);
 }
 
 // Para cada item do relatório, anexa o texto NF-e preenchido se o tipo da peça tiver template ativo.
@@ -7406,10 +7406,12 @@ async function enriquecerSeparacaoComTextoNfe(pedidos: any[]) {
   const pecas = await (prisma as any).peca.findMany({
     where: { id: { in: pecaIds } },
     select: {
-      id: true, idPeca: true, descricao: true, detranEtiqueta: true, tipoPecaAvulsa: true, numeroMotor: true,
+      id: true, motoId: true, idPeca: true, descricao: true, detranEtiqueta: true, tipoPecaAvulsa: true, numeroMotor: true,
       moto: { select: { marca: true, modelo: true, ano: true, cor: true, placa: true, chassi: true, renavam: true, cilindros: true, combustivel: true, cilindrada: true, potencia: true } },
     },
   });
+  const { carregarBasesCartelaPorMoto } = await import('../lib/detran-cartela');
+  const basesPorMoto = await carregarBasesCartelaPorMoto((pecas as any[]).map((p: any) => Number(p.motoId)));
   const pecaById = new Map((pecas as any[]).map((p: any) => [p.id, p]));
 
   for (const pedido of pedidos) {
@@ -7418,7 +7420,7 @@ async function enriquecerSeparacaoComTextoNfe(pedidos: any[]) {
       item.textoNfe = null;
       item.textoNfeTipo = null;
       if (!peca) continue;
-      const tipo = resolveTipoPecaDetran(peca, templates);
+      const tipo = resolveTipoPecaDetran(peca, templates, basesPorMoto.get(Number(peca.motoId)));
       const template = tipo ? templates.get(tipo) : null;
       if (!template) continue;
       item.textoNfeTipo = tipo;

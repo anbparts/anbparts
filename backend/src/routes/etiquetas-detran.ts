@@ -18,6 +18,8 @@ export const DETRAN_TIPOS = [
   'Escapamento', 'Radiador',
 ];
 
+import { carregarBasesCartelaPorMoto, etiquetaEhCartela } from '../lib/detran-cartela';
+
 type BlingVendaRef = {
   pedidoId?: string | null;
   pedidoNum?: string | null;
@@ -67,7 +69,9 @@ export function calcularTipoPeca(etq: string, motoId: number | null | undefined,
   const cartelaTipo = motoId != null ? cartelaMap.get(`${motoId}|${etq.toUpperCase()}`) : undefined;
   const match = etq.match(/^(.*?)(\d{3})$/);
   const posicao = match ? Number(match[2]) : 0;
-  const isCartela = posicao >= 1 && posicao <= 34;
+  // so e cartela se a base bate com a cartela da moto (moto sem cartela cadastrada: so a posicao) — ver lib/detran-cartela
+  const basesTxt = motoId != null ? cartelaMap.get(`bases|${motoId}`) : undefined;
+  const isCartela = etiquetaEhCartela(etq, cartelaTipo, basesTxt ? new Set(basesTxt.split(',')) : null);
   return cartelaTipo || (isCartela ? DETRAN_TIPOS[posicao - 1] : null) || tipoAvulsaFallback || null;
 }
 
@@ -82,6 +86,9 @@ export async function carregarCartelaMap(motoIds: number[]) {
   for (const pos of posicoesCartela) {
     if (pos.etiqueta) cartelaMap.set(`${pos.motoId}|${pos.etiqueta.toUpperCase()}`, pos.tipo);
   }
+  // cartelas (bases) de cada moto, guardadas no mesmo mapa sob a chave "bases|<motoId>" (lidas por calcularTipoPeca)
+  const bases = await carregarBasesCartelaPorMoto(motoIds);
+  bases.forEach((set, motoId) => cartelaMap.set(`bases|${motoId}`, Array.from(set).join(',')));
   return cartelaMap;
 }
 
@@ -435,6 +442,7 @@ etiquetasDetranRouter.get('/', async (req, res, next) => {
       ? await (prisma as any).moto.findMany({ where: { id: { in: allMotoIds } }, select: { id: true, detranCartelaId: true } })
       : [];
     const cartelaBaseByMoto = new Map<number, string>((motosCartela as any[]).map((m: any) => [m.id, String(m.detranCartelaId || '')]));
+    const basesPorMoto = await carregarBasesCartelaPorMoto(allMotoIds);
 
     const baixasMap = await loadBaixasPorEtiqueta(pecas.map((p) => p.id));
     const ativacoesMap = await loadAtivacoesPorEtiqueta(pecas.map((p) => p.id));
@@ -462,7 +470,7 @@ etiquetasDetranRouter.get('/', async (req, res, next) => {
         const cartelaTipo = cartelaMap.get(`${peca.motoId}|${peca.idPeca}|${etq}`);
         const matchCartela = etq.match(/^(.*?)(\d{3})$/);
         const posicaoCartela = matchCartela ? Number(matchCartela[2]) : 0;
-        const isCartelaEtq = posicaoCartela >= 1 && posicaoCartela <= 34;
+        const isCartelaEtq = etiquetaEhCartela(etq, cartelaTipo, basesPorMoto.get(peca.motoId));
         const tipoEtq = (cartelaTipo || isCartelaEtq) ? 'Cartela' : 'Avulsa';
         const tipoAvulsaEtq = tipoDaEtiqueta(tiposEtqMap, false, peca.id, etq, (peca as any).tipoPecaAvulsa);
         const tipoPecaVal = cartelaTipo
@@ -522,7 +530,7 @@ etiquetasDetranRouter.get('/', async (req, res, next) => {
         const cartelaTipo = cartelaMap.get(`${row.motoId}|${row.idPeca}|${etq}`);
         const matchCartelaH = etq.match(/^(.*?)(\d{3})$/);
         const posicaoCartelaH = matchCartelaH ? Number(matchCartelaH[2]) : 0;
-        const isCartelaEtqH = posicaoCartelaH >= 1 && posicaoCartelaH <= 34;
+        const isCartelaEtqH = etiquetaEhCartela(etq, cartelaTipo, basesPorMoto.get(row.motoId));
         const tipoEtq = (cartelaTipo || isCartelaEtqH) ? 'Cartela' : 'Avulsa';
         const tipoPecaVal = cartelaTipo
           || (isCartelaEtqH ? DETRAN_TIPOS[posicaoCartelaH - 1] : null)
@@ -557,8 +565,9 @@ etiquetasDetranRouter.get('/', async (req, res, next) => {
       for (const etq of etqs) {
         const matchCartela = etq.match(/^(.*?)(\d{3})$/);
         const posicao = matchCartela ? Number(matchCartela[2]) : 0;
-        const isCartela = posicao >= 1 && posicao <= 34;
-        const cartelaTipo = isCartela ? cartelaMap.get(`${pc.motoId}|${pc.idPeca}|${etq}`) : undefined;
+        const cartelaTipoPc = cartelaMap.get(`${pc.motoId}|${pc.idPeca}|${etq}`);
+        const isCartela = etiquetaEhCartela(etq, cartelaTipoPc, basesPorMoto.get(pc.motoId));
+        const cartelaTipo = isCartela ? cartelaTipoPc : undefined;
         const tipoPecaVal = cartelaTipo
           || (isCartela ? DETRAN_TIPOS[posicao - 1] : null)
           || tipoDaEtiqueta(tiposEtqPreMap, true, pc.id, etq, pc.tipoPecaAvulsa)
@@ -1366,7 +1375,8 @@ etiquetasDetranRouter.get('/:pecaId/tipos-etiqueta', async (req, res, next) => {
       const cartelaTipo = cartelaMap.get(`${registro.motoId}|${chave}`);
       const m = chave.match(/^(.*?)(\d{3})$/);
       const posicao = m ? Number(m[2]) : 0;
-      const ehCartela = !!cartelaTipo || (posicao >= 1 && posicao <= 34);
+      const basesTxt = cartelaMap.get(`bases|${registro.motoId}`);
+      const ehCartela = etiquetaEhCartela(chave, cartelaTipo, basesTxt ? new Set(basesTxt.split(',')) : null);
       if (ehCartela) {
         return { etiqueta: chave, tipoEtiqueta: 'Cartela', tipoPeca: cartelaTipo || DETRAN_TIPOS[posicao - 1] || '', editavel: false };
       }

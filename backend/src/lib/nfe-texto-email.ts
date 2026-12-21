@@ -8,6 +8,7 @@ import {
   sendResendEmail,
 } from './email';
 import { preencherTemplateNfe, resolverTipoPecaNfe } from './nfe-texto';
+import { carregarBasesCartelaPorMoto } from './detran-cartela';
 
 type NfeTextoTarget = { idPeca: string; descricao: string; tipo: string; texto: string };
 
@@ -21,8 +22,8 @@ function escapeHtml(value: any) {
 }
 
 // Mesma regra do relatorio: avulsa pelo tipoPecaAvulsa, cartela pela posicao da etiqueta.
-function resolveTipoPeca(peca: any, templates?: Map<string, string>): string | null {
-  return resolverTipoPecaNfe(peca, templates);
+function resolveTipoPeca(peca: any, templates?: Map<string, string>, bases?: Set<string> | null): string | null {
+  return resolverTipoPecaNfe(peca, templates, bases);
 }
 
 // Bloco por peca: cabecalho (SKU + descricao + tipo) e o texto preenchido, em destaque e facil de copiar.
@@ -88,14 +89,15 @@ export async function sendNfeTextoEmailIfNeeded(pecaIds: number[]) {
   const pecas = await (prisma as any).peca.findMany({
     where: { id: { in: ids } },
     select: {
-      id: true, idPeca: true, descricao: true, detranEtiqueta: true, tipoPecaAvulsa: true, numeroMotor: true,
+      id: true, motoId: true, idPeca: true, descricao: true, detranEtiqueta: true, tipoPecaAvulsa: true, numeroMotor: true,
       moto: { select: { marca: true, modelo: true, ano: true, cor: true, placa: true, chassi: true, renavam: true, cilindros: true, combustivel: true, cilindrada: true, potencia: true } },
     },
   });
 
+  const basesPorMoto = await carregarBasesCartelaPorMoto((pecas as any[]).map((p: any) => Number(p.motoId)));
   const targets: NfeTextoTarget[] = [];
   for (const peca of pecas as any[]) {
-    const tipo = resolveTipoPeca(peca, templates);
+    const tipo = resolveTipoPeca(peca, templates, basesPorMoto.get(Number(peca.motoId)));
     const template = tipo ? templates.get(tipo) : null;
     if (!tipo || !template) continue;
     const texto = String(preencherTemplateNfe(template, { moto: peca.moto, peca }) || '').trim();
