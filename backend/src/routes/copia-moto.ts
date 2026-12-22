@@ -88,11 +88,16 @@ function separarTitulo(titulo: string, moto: any): { parte: string; usado: strin
   return { parte: limpar(t), usado, ok: false };
 }
 
-// parte + sufixo do destino + marcador de usado. Passando de 60, corta o nome da peca para o fim ficar inteiro.
+// parte + sufixo do destino + marcador de usado. Passando de 60, encolhe o marcador antes de mexer no nome:
+// "- Usado" > "Usado" > "Usd" > sem marcador. So se ainda nao couber o nome da peca e' encurtado.
 function montarTitulo(parte: string, sufixo: string, usado: string) {
-  const fim = espacos(`${sufixo || ''} ${usado}`);
-  const completo = espacos(`${parte} ${fim}`);
-  if (completo.length <= 60) return { titulo: completo, cortado: false };
+  const palavra = usado.replace(/^[-–—]\s*/, '');
+  const opcoes = usado ? [usado, palavra, /^usd/i.test(palavra) ? palavra : 'Usd', ''] : [''];
+  for (const marcador of opcoes) {
+    const completo = espacos(`${parte} ${sufixo || ''} ${marcador}`);
+    if (completo.length <= 60) return { titulo: completo, cortado: false };
+  }
+  const fim = espacos(sufixo);
   const sobra = Math.max(0, 60 - fim.length - 1);
   let curta = parte.slice(0, sobra);
   if (parte.charAt(sobra) !== ' ' && curta.lastIndexOf(' ') > 0) curta = curta.slice(0, curta.lastIndexOf(' '));
