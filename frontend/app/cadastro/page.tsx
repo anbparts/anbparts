@@ -11,6 +11,7 @@ import { canProcessAction } from '@/lib/permissions';
 import TabsBar from '@/components/ui/TabsBar';
 import CategoriaPecaCampo from '@/components/CategoriaPecaCampo';
 import { usePersistentTab } from '@/lib/use-persistent-tab';
+import CopiarMoto from './CopiarMoto';
 
 const API = API_BASE;
 
@@ -431,6 +432,7 @@ export default function CadastroPage() {
   const [sortCadastro, setSortCadastro] = useState<{ key: string | null; dir: 'asc' | 'desc' }>({ key: 'createdAt', dir: 'desc' });
   const [a4Sel, setA4Sel] = useState<Set<number>>(new Set());
   const [modalA4Open, setModalA4Open] = useState(false);
+  const [imprimindoMassa, setImprimindoMassa] = useState(false);
   const [loading, setLoading] = useState(true);
   const [somentePendentes, setSomentePendentes] = useState(true);
   const [soPreCadPendente, setSoPreCadPendente] = useState(false);
@@ -454,7 +456,7 @@ export default function CadastroPage() {
   const [resumoFiltroSku, setResumoFiltroSku] = useState('');
   const [resumoSub, setResumoSub] = useState('');
   const [skusCopiados, setSkusCopiados] = useState(false);
-  const [paginaCadastro, setPaginaCadastro] = usePersistentTab<'sku' | 'fotos-drive' | 'anuncio' | 'fotos' | 'categoria' | 'fotos-manutencao'>('aba', 'sku', ['sku', 'fotos-drive', 'anuncio', 'fotos', 'categoria', 'fotos-manutencao']);
+  const [paginaCadastro, setPaginaCadastro] = usePersistentTab<'sku' | 'copiar-moto' | 'fotos-drive' | 'anuncio' | 'fotos' | 'categoria' | 'fotos-manutencao'>('aba', 'sku', ['sku', 'copiar-moto', 'fotos-drive', 'anuncio', 'fotos', 'categoria', 'fotos-manutencao']);
   // Aba Anuncio: cria anuncios de verdade em varios marketplaces (busca SKUs, categoria com ajuste
   // manual, fila 1-a-1 com progresso — mesmo padrao da aba Fotos Anuncios), avisando o Bling
   // automaticamente em seguida. Hoje: Shopee (categoria mapeada) e Magalu (categoria ainda
@@ -1223,6 +1225,20 @@ export default function CadastroPage() {
   const etiquetasA4 = linhasOrdenadasCadastro
     .filter((it) => a4Sel.has(it.id))
     .flatMap((it) => buildCadastroSkuEtiquetas(it));
+
+  // Impressao em massa na impressora de etiquetas: a mesma etiqueta do botao "Impressao" de cada linha, todas num PDF so.
+  async function imprimirEtiquetasMassa() {
+    if (etiquetasA4.length === 0) return alert('Selecione ao menos um SKU.');
+    if (etiquetasA4.length > 50 && !confirm(`Gerar ${etiquetasA4.length} etiquetas para impressão?`)) return;
+    setImprimindoMassa(true);
+    try {
+      await printSkuLabels(etiquetasA4);
+    } catch (e: any) {
+      alert(e.message || 'Erro ao imprimir etiquetas');
+    } finally {
+      setImprimindoMassa(false);
+    }
+  }
 
   function normalizarListaFotosSkus(value: string) {
     return normalizarListaSkus(value);
@@ -3977,13 +3993,13 @@ No marketplace: ${data.marketplace_acao}.` : ''}${Array.isArray(data.removidoNoB
       </div>
 
       <TabsBar
-        tabs={[{ id: 'sku', label: 'SKU' }, { id: 'fotos-drive', label: 'Fotos Drive' }, { id: 'anuncio', label: 'Anúncio' }, { id: 'fotos', label: 'Fotos Anúncios' }, { id: 'categoria', label: 'Categoria' }, { id: 'fotos-manutencao', label: 'Fotos - Manutenção' }]}
+        tabs={[{ id: 'sku', label: 'SKU' }, ...(canCriarPreCadastro ? [{ id: 'copiar-moto', label: 'Copiar Moto' }] : []), { id: 'fotos-drive', label: 'Fotos Drive' }, { id: 'anuncio', label: 'Anúncio' }, { id: 'fotos', label: 'Fotos Anúncios' }, { id: 'categoria', label: 'Categoria' }, { id: 'fotos-manutencao', label: 'Fotos - Manutenção' }]}
         active={paginaCadastro}
         onChange={(k) => setPaginaCadastro(k as any)}
       />
 
       <div style={{ padding: isPhone ? '14px' : '20px 24px' }}>
-        {paginaCadastro === 'categoria' ? renderCategoriaConteudo() : paginaCadastro === 'fotos-drive' ? renderFotosDriveConteudo() : paginaCadastro === 'anuncio' ? renderAnuncioConteudo() : paginaCadastro === 'fotos-manutencao' ? renderFotosManutencaoConteudo() : paginaCadastro === 'fotos' ? (
+        {paginaCadastro === 'copiar-moto' && canCriarPreCadastro ? <CopiarMoto isPhone={isPhone} tiposDetran={DETRAN_TIPOS} onCriado={() => loadCadastros()} /> : paginaCadastro === 'categoria' ? renderCategoriaConteudo() : paginaCadastro === 'fotos-drive' ? renderFotosDriveConteudo() : paginaCadastro === 'anuncio' ? renderAnuncioConteudo() : paginaCadastro === 'fotos-manutencao' ? renderFotosManutencaoConteudo() : paginaCadastro === 'fotos' ? (
           <>
             <div style={{ ...s.card, padding: isPhone ? '14px' : '18px' }}>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--gray-800)', marginBottom: 12 }}>Buscar SKUs para fotos</div>
@@ -4224,6 +4240,12 @@ No marketplace: ${data.marketplace_acao}.` : ''}${Array.isArray(data.removidoNoB
                 disabled={a4Sel.size === 0}
                 style={{ ...s.btn, fontSize: 12, padding: '7px 12px', background: 'var(--white)', color: a4Sel.size ? 'var(--gray-700)' : 'var(--gray-400)', border: '1px solid var(--border)', cursor: a4Sel.size ? 'pointer' : 'default' }}>
                 Limpar seleção
+              </button>
+              <button
+                onClick={imprimirEtiquetasMassa}
+                disabled={a4Sel.size === 0 || imprimindoMassa}
+                style={{ ...s.btn, fontSize: 12, padding: '7px 14px', background: a4Sel.size ? '#2563eb' : 'var(--white)', color: a4Sel.size ? '#fff' : 'var(--gray-400)', border: '1px solid var(--border)', cursor: a4Sel.size && !imprimindoMassa ? 'pointer' : 'default' }}>
+                {imprimindoMassa ? 'Gerando...' : `🏷️ Imprimir etiquetas${a4Sel.size > 0 ? ` (${etiquetasA4.length})` : ''}`}
               </button>
               <button
                 onClick={() => { if (etiquetasA4.length === 0) return alert('Selecione ao menos um SKU.'); setModalA4Open(true); }}

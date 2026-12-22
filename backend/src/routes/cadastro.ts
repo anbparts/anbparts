@@ -18,6 +18,7 @@ import { magaluSetPrice, magaluAtualizarConteudoSku, prepararTituloMagalu, troca
 import { carregarAnuncioBase } from '../lib/anuncioBase';
 import { validarEtiquetasParaSku, etiquetasDoTexto, criarContextoDivergencias } from '../lib/detranEtiquetasCompradas';
 import { aplicarCategoriaAoFinalizar } from '../lib/sugestaoCategoria';
+import { criarCopiaMotoRouter } from './copia-moto';
 
 const CAMPOS_COMPLETOS_WHERE = {
   peso: { not: null as null },
@@ -531,31 +532,34 @@ cadastroRouter.get('/opcoes', async (_req, res, next) => {
   } catch (e) { next(e); }
 });
 
+async function proximoIdMoto(motoId: number): Promise<{ prefixo: string | null; proximo: number | null; sugestao: string | null }> {
+  const cfg = await prisma.blingConfig.findFirst();
+  const prefixos: any[] = (cfg?.prefixos as any) || [];
+  const prefixoObj = prefixos.find((p: any) => Number(p.motoId) === motoId);
+  const prefixo = prefixoObj?.prefixo ? String(prefixoObj.prefixo).toUpperCase().trim() : null;
+  if (!prefixo) return { prefixo: null, proximo: null, sugestao: null };
+
+  const [pecas, cadastros] = await Promise.all([
+    prisma.peca.findMany({ where: { OR: [{ motoId }, { idPeca: { startsWith: prefixo } }] }, select: { idPeca: true } }),
+    prisma.cadastroPeca.findMany({ where: { OR: [{ motoId }, { idPeca: { startsWith: prefixo } }] }, select: { idPeca: true } }),
+  ]);
+
+  const todos = [...pecas, ...cadastros].map((p) => p.idPeca);
+  let maiorNum = 0;
+  for (const id of todos) {
+    const match = id.match(/_(\d+)/);
+    if (match) { const num = parseInt(match[1], 10); if (num > maiorNum) maiorNum = num; }
+  }
+
+  const proximo = maiorNum + 1;
+  const sugestao = `${prefixo}_${String(proximo).padStart(4, '0')}`;
+  return { prefixo, proximo, sugestao };
+}
+
 // GET /cadastro/proximo-id/:motoId
 cadastroRouter.get('/proximo-id/:motoId', async (req, res, next) => {
   try {
-    const motoId = Number(req.params.motoId);
-    const cfg = await prisma.blingConfig.findFirst();
-    const prefixos: any[] = (cfg?.prefixos as any) || [];
-    const prefixoObj = prefixos.find((p: any) => Number(p.motoId) === motoId);
-    const prefixo = prefixoObj?.prefixo ? String(prefixoObj.prefixo).toUpperCase().trim() : null;
-    if (!prefixo) return res.json({ prefixo: null, proximo: null, sugestao: null });
-
-    const [pecas, cadastros] = await Promise.all([
-      prisma.peca.findMany({ where: { OR: [{ motoId }, { idPeca: { startsWith: prefixo } }] }, select: { idPeca: true } }),
-      prisma.cadastroPeca.findMany({ where: { OR: [{ motoId }, { idPeca: { startsWith: prefixo } }] }, select: { idPeca: true } }),
-    ]);
-
-    const todos = [...pecas, ...cadastros].map((p) => p.idPeca);
-    let maiorNum = 0;
-    for (const id of todos) {
-      const match = id.match(/_(\d+)/);
-      if (match) { const num = parseInt(match[1], 10); if (num > maiorNum) maiorNum = num; }
-    }
-
-    const proximo = maiorNum + 1;
-    const sugestao = `${prefixo}_${String(proximo).padStart(4, '0')}`;
-    res.json({ prefixo, proximo, sugestao });
+    res.json(await proximoIdMoto(Number(req.params.motoId)));
   } catch (e) { next(e); }
 });
 
@@ -598,24 +602,28 @@ cadastroRouter.get('/bling-referencia/:sku', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// POST /cadastro - criar pré-cadastro e enviar ao Bling
-cadastroRouter.post('/', requireCadastroAction('criar_pre_cadastro'), async (req, res, next) => {
-  try {
-    const { motoId, idPeca, descricao, descricaoPecaTitulo, descricaoPeca, precoVenda, condicao, peso, largura, altura, profundidade, numeroPeca, numeroMotor, detranEtiqueta, tipoPecaAvulsa, tiposEtiqueta, localizacao, estoque, categoriaMLId, categoriaMLNome, urlRef, pecaRestrita, sucata } = req.body;
+// Criacao de um pre-cadastro (banco + Bling + pasta no Drive + categorias/tags). Usada pela tela manual e pela
+// aba Copiar Moto, para as duas criarem exatamente do mesmo jeito. opts.aguardarPasta: espera a pasta do Drive e informa se criou.
+async function criarPreCadastro(dados: any, opts: { aguardarPasta?: boolean } = {}): Promise<{ status: number; body: any }> {
+  const criarPasta = async (idPeca: string, nome: string): Promise<boolean | undefined> => {
+    const promessa = criarPastaPreCadastro(idPeca, nome).catch(() => null);
+    return opts.aguardarPasta ? Boolean(await promessa) : undefined;
+  };
+    const { motoId, idPeca, descricao, descricaoPecaTitulo, descricaoPeca, precoVenda, condicao, peso, largura, altura, profundidade, numeroPeca, numeroMotor, detranEtiqueta, tipoPecaAvulsa, tiposEtiqueta, localizacao, estoque, categoriaMLId, categoriaMLNome, urlRef, pecaRestrita, sucata } = dados;
     const ehPecaRestrita = Boolean(pecaRestrita);
     const ehSucata = Boolean(sucata);
 
-    if (!motoId || !idPeca || !descricao) return res.status(400).json({ error: 'motoId, idPeca e descricao sao obrigatorios' });
-    if (!String(idPeca || '').trim()) return res.status(400).json({ error: 'SKU (idPeca) é obrigatorio' });
+    if (!motoId || !idPeca || !descricao) return { status: 400, body: { error: 'motoId, idPeca e descricao sao obrigatorios' } };
+    if (!String(idPeca || '').trim()) return { status: 400, body: { error: 'SKU (idPeca) é obrigatorio' } };
     const numeroMotorMsg = getNumeroMotorValidationMessage(detranEtiqueta, tipoPecaAvulsa, numeroMotor);
-    if (numeroMotorMsg) return res.status(400).json({ error: numeroMotorMsg });
+    if (numeroMotorMsg) return { status: 400, body: { error: numeroMotorMsg } };
 
     const existing = await prisma.cadastroPeca.findUnique({ where: { idPeca } });
-    if (existing) return res.status(400).json({ error: 'ID de peça já existe no cadastro' });
+    if (existing) return { status: 400, body: { error: 'ID de peça já existe no cadastro' } };
 
     // Etiquetas Detran: precisam constar na listagem comprada e nunca podem estar em outro SKU.
     const erroEtiqueta = await validarEtiquetasParaSku({ etiquetas: etiquetasDoTexto(detranEtiqueta), skuBase: String(idPeca), motoId: Number(motoId), modo: 'preCadastro' });
-    if (erroEtiqueta) return res.status(400).json({ error: erroEtiqueta });
+    if (erroEtiqueta) return { status: 400, body: { error: erroEtiqueta } };
 
     const record = await (prisma as any).cadastroPeca.create({
       data: {
@@ -658,7 +666,7 @@ cadastroRouter.post('/', requireCadastroAction('criar_pre_cadastro'), async (req
     // somente na tela de pre-cadastro ate ser finalizada (ver POST /:id/finalizar). Tambem nao
     // cria pasta no Drive: sem revenda, sem anuncio, sem foto — nao ha o que guardar la.
     if (ehPecaRestrita) {
-      return res.status(201).json({ ...record, _blingOk: true });
+      return { status: 201, body: { ...record, _blingOk: true } };
     }
 
     // Peca de sucata: tambem nunca vai ao Bling (sera vendida via pedido "SUCATA" agregado,
@@ -666,25 +674,35 @@ cadastroRouter.post('/', requireCadastroAction('criar_pre_cadastro'), async (req
     // pra receber as fotos (ver Fotos Drive: para SKU de sucata so move a pasta, sem tratar).
     if (ehSucata) {
       const nomePastaSucata = String(descricaoPecaTitulo || record.descricao).trim().slice(0, 60);
-      criarPastaPreCadastro(record.idPeca, nomePastaSucata).catch(() => null);
-      return res.status(201).json({ ...record, _blingOk: true });
+      const pastaSucataOk = await criarPasta(record.idPeca, nomePastaSucata);
+      return { status: 201, body: { ...record, _blingOk: true, _pastaOk: pastaSucataOk } };
     }
 
     // Enviar ao Bling
     try {
       const blingProdutoId = await enviarParaBling(record);
       const updated = await prisma.cadastroPeca.update({ where: { id: record.id }, data: { blingProdutoId } });
-      // Cria pasta no Drive automaticamente (fire-and-forget — não bloqueia a resposta)
+      // Cria pasta no Drive automaticamente (no cadastro manual nao bloqueia a resposta)
       const nomePasta = String(descricaoPecaTitulo || record.descricao).trim().slice(0, 60);
-      criarPastaPreCadastro(record.idPeca, nomePasta).catch(() => null);
-      res.status(201).json({ ...updated, _blingOk: true });
+      const pastaOk = await criarPasta(record.idPeca, nomePasta);
+      return { status: 201, body: { ...updated, _blingOk: true, _pastaOk: pastaOk } };
     } catch (blingErr: any) {
       await prisma.cadastroPeca.delete({ where: { id: record.id } }).catch(() => null);
       const failure = buildCadastroBlingErrorResponse(blingErr);
-      return res.status(failure.status).json(failure.body);
+      return { status: failure.status, body: failure.body };
     }
+}
+
+// POST /cadastro - criar pré-cadastro e enviar ao Bling
+cadastroRouter.post('/', requireCadastroAction('criar_pre_cadastro'), async (req, res, next) => {
+  try {
+    const resultado = await criarPreCadastro(req.body);
+    res.status(resultado.status).json(resultado.body);
   } catch (e) { next(e); }
 });
+
+// Aba "Copiar Moto": cria pre-cadastros em massa a partir das pecas de outra moto.
+cadastroRouter.use('/copia-moto', requireCadastroAction('criar_pre_cadastro'), criarCopiaMotoRouter({ criarPreCadastro, proximoIdMoto }));
 
 // GET /cadastro/copiar-peca/:pecaId/preview
 cadastroRouter.get('/copiar-peca/:pecaId/preview', async (req, res, next) => {
