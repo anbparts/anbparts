@@ -22,6 +22,11 @@ const CAMPOS = [
 const DESMARCADOS = ['descricaoPeca', 'localizacao'];
 const camposPadrao = () => CAMPOS.filter((c) => DESMARCADOS.indexOf(c.id) < 0).map((c) => c.id);
 
+// Campos editaveis de um item (os mesmos que o servidor aceita).
+const EDITAVEIS = ['titulo', 'descricaoPeca', 'precoVenda', 'condicao', 'peso', 'largura', 'altura', 'profundidade', 'numeroPeca', 'localizacao', 'estoque', 'urlRef', 'sucata', 'pecaRestrita', 'detranEtiqueta', 'tipoPecaAvulsa', 'numeroMotor'];
+const NUMERICOS = ['precoVenda', 'peso', 'largura', 'altura', 'profundidade'];
+const diferentes = (a: any, b: any) => String(a ?? '') !== String(b ?? '');
+
 const NOMES_CAMPOS: Record<string, string> = {
   titulo: 'Título', descricaoPeca: 'Texto do anúncio', precoVenda: 'Preço', condicao: 'Condição', peso: 'Peso', largura: 'Largura',
   altura: 'Altura', profundidade: 'Profundidade', numeroPeca: 'Nº da peça', localizacao: 'Localização', estoque: 'Quantidade',
@@ -83,7 +88,7 @@ function Barra({ fatias, total }: { fatias: { valor: number; cor: string }[]; to
 }
 
 // Mesmo editor do cadastro manual: mostra o texto formatado, com negrito, italico e sublinhado.
-function EditorTexto({ html, travado, onSalvar }: { key?: string; html: string; travado: boolean; onSalvar: (v: string) => void }) {
+function EditorTexto({ html, travado, onMudar }: { key?: string; html: string; travado: boolean; onMudar: (v: string) => void }) {
   const area = useRef<HTMLDivElement>(null);
   const inicial = useRef(html);
   useEffect(() => { if (area.current) area.current.innerHTML = inicial.current; }, []);
@@ -93,13 +98,13 @@ function EditorTexto({ html, travado, onSalvar }: { key?: string; html: string; 
       {!travado && (
         <div style={{ display: 'flex', gap: 4, padding: '6px 10px', background: '#f8fafc', borderBottom: '1px solid var(--border)' }}>
           {formatos.map(([cmd, nome, estilo]) => (
-            <button key={cmd} type="button" onMouseDown={(e) => { e.preventDefault(); document.execCommand(cmd, false); }}
+            <button key={cmd} type="button" onMouseDown={(e) => { e.preventDefault(); document.execCommand(cmd, false); onMudar(area.current?.innerHTML || ''); }}
               style={{ ...estilo, border: '1px solid var(--border)', background: 'var(--white)', borderRadius: 4, padding: '3px 10px', fontSize: 13, cursor: 'pointer', fontFamily: 'serif' }}>{nome}</button>
           ))}
         </div>
       )}
       <div ref={area} contentEditable={!travado} suppressContentEditableWarning
-        onBlur={() => { const v = area.current?.innerHTML || ''; if (v !== inicial.current) { inicial.current = v; onSalvar(v); } }}
+        onInput={() => onMudar(area.current?.innerHTML || '')}
         style={{ padding: '10px 12px', fontSize: 12.5, color: 'var(--gray-800)', minHeight: 130, maxHeight: 340, overflowY: 'auto', whiteSpace: 'pre-wrap', outline: 'none' }} />
     </div>
   );
@@ -128,6 +133,9 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [aberto, setAberto] = useState<number | null>(null);
   const [envio, setEnvio] = useState<null | { total: number; feitos: number; ok: number; erros: number; atual: string; fim: boolean }>(null);
+  // alteracoes feitas no Detalhes e ainda nao salvas, por item (nao se perdem ao fechar o painel ou trocar de filtro)
+  const [rascunhos, setRascunhos] = useState<Record<number, Record<string, any>>>({});
+  const [versaoEditor, setVersaoEditor] = useState(0);
   const parar = useRef(false);
   const salvando = useRef<Promise<any>[]>([]);
   const copiaAberta = useRef<number | null>(null);
@@ -139,7 +147,9 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
   }
   useEffect(() => { carregarLista(); return () => { copiaAberta.current = null; parar.current = true; }; }, []);
 
-  function voltar() {
+  function voltar(semPerguntar?: any) {
+    if (semPerguntar !== true && tela === 'revisao' && Object.keys(rascunhos).length && !confirm('Há alterações não salvas no Detalhes. Sair e perder essas alterações?')) return;
+    setRascunhos({});
     copiaAberta.current = null;
     setTela('inicio');
     carregarLista();
@@ -162,7 +172,7 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
 
   async function abrirCopia(id: number) {
     copiaAberta.current = id;
-    setTela('revisao'); setCopia(null); setItens([]); setSel(new Set()); setAberto(null); setBusca(''); setFiltro('pendentes'); setFaltaBling(0);
+    setTela('revisao'); setCopia(null); setItens([]); setSel(new Set()); setAberto(null); setRascunhos({}); setBusca(''); setFiltro('pendentes'); setFaltaBling(0);
     setCarregandoItens(true);
     try {
       const d = await lerCopia(id);
@@ -204,16 +214,46 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
     if (!confirm(msg)) return;
     try {
       await chamar(`/${c.id}`, 'DELETE');
-      voltar();
+      voltar(true);
     } catch (e: any) { alert(e.message); }
   }
 
   function salvar(item: any, mudanca: Record<string, any>) {
     setItens((lista) => lista.map((i) => (i.id === item.id ? { ...i, dados: { ...i.dados, ...mudanca } } : i)));
     const p = chamar(`/itens/${item.id}`, 'PUT', mudanca)
-      .then((d) => setItens((lista) => lista.map((i) => (i.id === item.id ? { ...i, dados: d.item.dados, historico: d.item.historico } : i))))
-      .catch((e) => { alert(`${item.skuOrigem}: ${e.message}`); return lerCopia(item.copiaId); });
+      .then((d) => { setItens((lista) => lista.map((i) => (i.id === item.id ? { ...i, dados: d.item.dados, historico: d.item.historico } : i))); return true; })
+      .catch((e) => { alert(`${item.skuOrigem}: ${e.message}`); return lerCopia(item.copiaId).then(() => false); });
     salvando.current.push(p);
+    return p;
+  }
+
+  // mudanca no Detalhes: fica em rascunho; voltando ao valor salvo, sai do rascunho
+  function rascunhar(item: any, mudanca: Record<string, any>) {
+    setRascunhos((atual) => {
+      const r = { ...(atual[item.id] || {}), ...mudanca };
+      for (const campo of Object.keys(r)) if (!diferentes(r[campo], item.dados[campo])) delete r[campo];
+      const novo = { ...atual };
+      if (Object.keys(r).length) novo[item.id] = r; else delete novo[item.id];
+      return novo;
+    });
+  }
+
+  function descartarRascunho(id: number) {
+    setRascunhos((atual) => { const novo = { ...atual }; delete novo[id]; return novo; });
+    setVersaoEditor((v) => v + 1);
+  }
+
+  async function salvarRascunho(item: any) {
+    const r = { ...(rascunhos[item.id] || {}) };
+    for (const campo of NUMERICOS) if (typeof r[campo] === 'string') r[campo] = numeroBr(r[campo]);
+    if (await salvar(item, r)) descartarRascunho(item.id);
+  }
+
+  async function voltarAoOriginal(item: any) {
+    if (!confirm(`Voltar ${item.skuOrigem} para o que veio da cópia? As alterações salvas deste SKU serão desfeitas.`)) return;
+    const mudanca: Record<string, any> = {};
+    for (const campo of EDITAVEIS) if (diferentes(item.original[campo], item.dados[campo])) mudanca[campo] = item.original[campo] ?? '';
+    if (!Object.keys(mudanca).length || await salvar(item, mudanca)) descartarRascunho(item.id);
   }
 
   async function situacao(ids: number[], status: 'descartado' | 'pendente') {
@@ -232,6 +272,8 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
     if (!d) return;
     const fila = d.itens.filter((i: any) => ids.includes(i.id) && i.carregado && (i.status === 'pendente' || i.status === 'erro'));
     if (!fila.length) return alert('Nada para enviar na seleção.');
+    const naoSalvos = fila.filter((i: any) => rascunhos[i.id]).map((i: any) => i.skuOrigem);
+    if (naoSalvos.length) return alert(`Há alterações não salvas no Detalhes de: ${naoSalvos.join(', ')}.\nSalve ou cancele antes de enviar.`);
     const restritas = fila.filter((i: any) => i.dados.pecaRestrita).length;
     const sucatas = fila.filter((i: any) => i.dados.sucata).length;
     const semPreco = fila.filter((i: any) => !i.dados.precoVenda).length;
@@ -425,7 +467,7 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
     ...(enviavel(i) && !i.dados.precoVenda ? ['Sem preço'] : []),
     ...(Number(i.dados.peso) >= 100 ? ['Peso de 100 kg ou mais: o campo é em quilos'] : []),
   ];
-  const alterado = (i: any) => (i.historico || []).some((h: any) => h.campo !== 'situacao');
+  const alterado = (i: any) => EDITAVEIS.some((c) => diferentes(i.dados[c], i.original?.[c]));
   const FILTROS: [string, string, (i: any) => boolean][] = [
     ['pendentes', 'Pendentes', (i) => i.status === 'pendente' || i.status === 'processando' || i.status === 'erro'],
     ['aviso', 'Com aviso', (i) => i.status !== 'criado' && i.status !== 'descartado' && avisosDe(i).length > 0],
@@ -468,30 +510,47 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
     const travado = !enviavel(item) && item.status !== 'descartado';
     const bloco: any = { display: 'grid', gridTemplateColumns: isPhone ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))', gap: 10 };
     const campo = (nome: string, conteudo: any) => <div><label style={rotulo}>{nome}</label>{conteudo}</div>;
-    const temEtiqueta = String(item.dados.detranEtiqueta || '').trim();
+    const r = rascunhos[item.id] || {};
+    const v = (c: string) => (c in r ? r[c] : item.dados[c]);
+    const sujo = Object.keys(r).length > 0;
+    const texto = (c: string, extra: any = {}) => {
+      const valor = v(c);
+      const mostrado = valor == null ? '' : NUMERICOS.indexOf(c) >= 0 && !(c in r) ? String(valor).replace('.', ',') : String(valor);
+      return <input style={{ ...input, borderColor: c in r ? COR.azul : 'var(--border)' }} disabled={travado} value={mostrado}
+        inputMode={NUMERICOS.indexOf(c) >= 0 ? 'decimal' : undefined} onChange={(e) => rascunhar(item, { [c]: e.target.value })} {...extra} />;
+    };
+    const temEtiqueta = String(v('detranEtiqueta') || '').trim();
     return (
       <div style={{ padding: 14, background: '#f8fafc', borderTop: '1px solid var(--border)', display: 'grid', gap: 12 }}>
         <div style={bloco}>
-          {campo('Peso (kg)', campoTexto(item, 'peso', {}, true))}
-          {campo('Largura', campoTexto(item, 'largura', {}, true))}
-          {campo('Altura', campoTexto(item, 'altura', {}, true))}
-          {campo('Profundidade', campoTexto(item, 'profundidade', {}, true))}
-          {campo('Nº da peça', campoTexto(item, 'numeroPeca'))}
-          {campo('Localização', campoTexto(item, 'localizacao'))}
-          {campo('Condição', <select style={input} disabled={travado} value={item.dados.condicao} onChange={(e) => salvar(item, { condicao: e.target.value })}><option value="usado">Usado</option><option value="novo">Novo</option></select>)}
-          {campo('URL de referência', campoTexto(item, 'urlRef'))}
-          {campo('Nova etiqueta Detran', campoTexto(item, 'detranEtiqueta', { placeholder: 'SP...' }))}
-          {temEtiqueta ? campo('Tipo de peça (etiqueta avulsa)', <select style={input} disabled={travado} value={item.dados.tipoPecaAvulsa} onChange={(e) => salvar(item, { tipoPecaAvulsa: e.target.value })}><option value="">—</option>{tiposDetran.map((t) => <option key={t} value={t}>{t}</option>)}</select>) : null}
-          {temEtiqueta ? campo('Nº do motor (bloco)', campoTexto(item, 'numeroMotor')) : null}
+          {campo('Peso (kg)', texto('peso'))}
+          {campo('Largura', texto('largura'))}
+          {campo('Altura', texto('altura'))}
+          {campo('Profundidade', texto('profundidade'))}
+          {campo('Nº da peça', texto('numeroPeca'))}
+          {campo('Localização', texto('localizacao'))}
+          {campo('Condição', <select style={input} disabled={travado} value={v('condicao')} onChange={(e) => rascunhar(item, { condicao: e.target.value })}><option value="usado">Usado</option><option value="novo">Novo</option></select>)}
+          {campo('URL de referência', texto('urlRef'))}
+          {campo('Nova etiqueta Detran', texto('detranEtiqueta', { placeholder: 'SP...' }))}
+          {temEtiqueta ? campo('Tipo de peça (etiqueta avulsa)', <select style={input} disabled={travado} value={v('tipoPecaAvulsa')} onChange={(e) => rascunhar(item, { tipoPecaAvulsa: e.target.value })}><option value="">—</option>{tiposDetran.map((t) => <option key={t} value={t}>{t}</option>)}</select>) : null}
+          {temEtiqueta ? campo('Nº do motor (bloco)', texto('numeroMotor')) : null}
         </div>
         <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 12.5 }}>
-          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="checkbox" disabled={travado} checked={!!item.dados.sucata} onChange={(e) => salvar(item, { sucata: e.target.checked, pecaRestrita: false })} /> Peça de sucata</label>
-          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="checkbox" disabled={travado} checked={!!item.dados.pecaRestrita} onChange={(e) => salvar(item, { pecaRestrita: e.target.checked, sucata: false })} /> Peça Restrita - Sem Revenda (não vai ao Bling)</label>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="checkbox" disabled={travado} checked={!!v('sucata')} onChange={(e) => rascunhar(item, { sucata: e.target.checked, ...(e.target.checked ? { pecaRestrita: false } : {}) })} /> Peça de sucata</label>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}><input type="checkbox" disabled={travado} checked={!!v('pecaRestrita')} onChange={(e) => rascunhar(item, { pecaRestrita: e.target.checked, ...(e.target.checked ? { sucata: false } : {}) })} /> Peça Restrita - Sem Revenda (não vai ao Bling)</label>
         </div>
         <div>
           <label style={rotulo}>Texto do anúncio</label>
-          <EditorTexto key={`${item.id}-texto-${item.dados.descricaoPeca}`} html={String(item.dados.descricaoPeca || '')} travado={travado} onSalvar={(v) => salvar(item, { descricaoPeca: v })} />
+          <EditorTexto key={`${item.id}-${versaoEditor}-${item.dados.descricaoPeca}`} html={String(v('descricaoPeca') || '')} travado={travado} onMudar={(t) => rascunhar(item, { descricaoPeca: t })} />
         </div>
+        {!travado && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }}>
+            {sujo && <span style={{ fontSize: 12, fontWeight: 700, color: COR.azul, marginRight: 'auto' }}>● Alterações não salvas</span>}
+            <button style={{ ...botao('var(--white)', COR.vermelho, !alterado(item) && !sujo), marginRight: sujo ? 0 : 'auto' }} disabled={!alterado(item) && !sujo} onClick={() => voltarAoOriginal(item)}>↺ Voltar ao original</button>
+            <button style={botao('var(--white)', 'var(--gray-700)', !sujo)} disabled={!sujo} onClick={() => descartarRascunho(item.id)}>Cancelar</button>
+            <button style={botao(COR.azul, '#fff', !sujo)} disabled={!sujo} onClick={() => salvarRascunho(item)}>Salvar alterações</button>
+          </div>
+        )}
         {(item.historico || []).length > 0 && (
           <div>
             <label style={rotulo}>Histórico deste SKU</label>
@@ -563,10 +622,11 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
                     {campoTexto(item, 'titulo', { maxLength: 60, style: { ...input, fontWeight: 600, paddingRight: 46 } })}
                     <span style={{ position: 'absolute', right: 8, top: 8, fontSize: 9.5, color: String(item.dados.titulo).length >= 60 ? COR.vermelho : 'var(--gray-400)' }}>{String(item.dados.titulo).length}/60</span>
                   </div>
-                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: avisos.length || item.dados.pecaRestrita || item.dados.sucata || alterado(item) || item.erro || !item.carregado ? 6 : 0 }}>
+                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: avisos.length || item.dados.pecaRestrita || item.dados.sucata || alterado(item) || rascunhos[item.id] || item.erro || !item.carregado ? 6 : 0 }}>
                     {item.dados.pecaRestrita && <span style={selo('#6b21a8', '#f3e8ff')}>🔒 RESTRITA · não vai ao Bling</span>}
                     {item.dados.sucata && <span style={selo('#854d0e', '#fef9c3')}>♻ SUCATA · não vai ao Bling</span>}
                     {alterado(item) && <span style={selo('#1e40af', '#dbeafe')}>✎ alterado</span>}
+                    {rascunhos[item.id] && <span style={selo('#fff', COR.azul)}>● não salvo</span>}
                     {!item.carregado && <span style={selo('#1e40af', '#dbeafe')}>⏳ carregando</span>}
                     {item.status === 'processando' && <span style={selo('#1e40af', '#dbeafe')}>enviando...</span>}
                     {item.status !== 'descartado' && avisos.map((a, n) => <span key={n} style={{ ...selo('#92400e', '#fef3c7'), whiteSpace: 'normal' }}>⚠ {a}</span>)}
