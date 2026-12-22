@@ -8,7 +8,7 @@ const API = API_BASE;
 const COR = { verde: '#16a34a', amarelo: '#f59e0b', vermelho: '#dc2626', cinza: '#cbd5e1', azul: '#2563eb', roxo: '#7c3aed' };
 
 const CAMPOS = [
-  { id: 'descricaoPeca', nome: 'Texto do anúncio', dica: 'Troca o nome e o sufixo da moto' },
+  { id: 'descricaoPeca', nome: 'Texto do anúncio da ORIGEM', dica: 'Desmarcado: usa o texto configurado na moto de destino' },
   { id: 'precoVenda', nome: 'Preço', dica: 'Preço atual do anúncio no Bling' },
   { id: 'estoque', nome: 'Quantidade', dica: 'Total de unidades da origem' },
   { id: 'condicao', nome: 'Condição', dica: 'Usado ou novo' },
@@ -19,6 +19,8 @@ const CAMPOS = [
   { id: 'urlRef', nome: 'URL de referência', dica: '' },
   { id: 'localizacao', nome: 'Localização', dica: 'Vem desmarcada' },
 ];
+const DESMARCADOS = ['descricaoPeca', 'localizacao'];
+const camposPadrao = () => CAMPOS.filter((c) => DESMARCADOS.indexOf(c.id) < 0).map((c) => c.id);
 
 const NOMES_CAMPOS: Record<string, string> = {
   titulo: 'Título', descricaoPeca: 'Texto do anúncio', precoVenda: 'Preço', condicao: 'Condição', peso: 'Peso', largura: 'Largura',
@@ -90,7 +92,7 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
   const [passo, setPasso] = useState<1 | 2>(1);
   const [origemId, setOrigemId] = useState('');
   const [destinoId, setDestinoId] = useState('');
-  const [campos, setCampos] = useState<string[]>(CAMPOS.filter((c) => c.id !== 'localizacao').map((c) => c.id));
+  const [campos, setCampos] = useState<string[]>(camposPadrao);
   const [criando, setCriando] = useState(false);
 
   // revisao
@@ -122,7 +124,7 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
 
   async function novaCopia() {
     setPasso(1); setOrigemId(''); setDestinoId('');
-    setCampos(CAMPOS.filter((c) => c.id !== 'localizacao').map((c) => c.id));
+    setCampos(camposPadrao());
     setTela('nova');
     try { setMotos((await chamar('/motos')).motos); } catch (e: any) { alert(e.message); }
   }
@@ -376,7 +378,7 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
               })}
             </div>
             <div style={{ ...card, marginTop: 12, fontSize: 12, color: 'var(--gray-600)', background: '#f8fafc' }}>
-              <b>Sempre vêm:</b> título (com o sufixo da moto de destino) e as marcações de Sucata e Restrita/Prejuízo.<br />
+              <b>Sempre vêm:</b> título (com o sufixo da moto de destino), o texto do anúncio configurado na moto de destino (com o número da peça na linha "Código PN") e as marcações de Sucata e Restrita/Prejuízo.<br />
               <b>Nunca são copiados:</b> ID do SKU, etiqueta Detran, número do motor e foto de capa.
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 16 }}>

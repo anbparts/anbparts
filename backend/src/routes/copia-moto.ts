@@ -86,6 +86,16 @@ function adaptarTexto(texto: string, origem: any, destino: any): { texto: string
   return { texto: novo, aviso: cita ? `O texto do anúncio ainda cita "${origem.modelo}"` : null };
 }
 
+// Escreve o numero da peca na linha "Codigo PN Original:" do texto configurado na moto.
+function preencherPN(texto: string, numeroPeca: any): string {
+  const pn = String(numeroPeca || '').trim();
+  if (!pn) return texto;
+  return texto.replace(
+    /(C(?:o|ó|&oacute;)digo(?:\s|&nbsp;)*PN(?:(?:\s|&nbsp;)*Original)?(?:\s|&nbsp;|<\/?(?:b|strong|span|u|i|em)\b[^>]*>)*:(?:[ \t\u00a0]|&nbsp;|<\/?(?:b|strong|span|u|i|em)\b[^>]*>)*)([^<\r\n]*)/i,
+    (_tudo, inicio) => `${/:$/.test(inicio) ? `${inicio} ` : inicio}${pn}`,
+  );
+}
+
 async function carregarMoto(id: number) {
   return (prisma as any).moto.findUnique({
     where: { id },
@@ -185,13 +195,15 @@ async function montarItens(origem: any, destino: any, campos: string[]) {
     if (emPrejuizo && emPrejuizo < unidades.length) avisos.push(`${emPrejuizo} de ${unidades.length} unidades da origem estão em prejuízo`);
     if (unidades.some((u) => u.detranEtiqueta) || c?.detranEtiqueta) avisos.push('Na origem tinha etiqueta Detran: informe a nova, se houver');
 
-    let texto = '';
-    if (usa('descricaoPeca')) {
+    // Texto do anuncio: o configurado na moto de destino. So copia o da origem se pedido, ou se o destino nao tiver texto.
+    const textoDestino = String(destino.descricaoModelo || '');
+    const daOrigem = usa('descricaoPeca') || !textoPlano(textoDestino);
+    let texto = textoDestino;
+    if (daOrigem) {
       const r = adaptarTexto(String(c?.descricaoPeca || ''), origem, destino);
       texto = r.texto;
       if (c?.descricaoPeca && r.aviso) avisos.push(r.aviso);
-    } else {
-      texto = String(destino.descricaoModelo || '');
+      if (!textoPlano(textoDestino)) avisos.push('A moto de destino não tem texto configurado no cadastro');
     }
 
     const precoFonte = positivo(produto?.preco) ?? positivo(c?.precoVenda)
@@ -219,6 +231,8 @@ async function montarItens(origem: any, destino: any, campos: string[]) {
       numeroMotor: '',
     };
 
+    if (!daOrigem) dados.descricaoPeca = preencherPN(dados.descricaoPeca, dados.numeroPeca);
+
     // sem pre-cadastro antigo: texto, medidas e numero da peca vem do detalhe do Bling (carregado depois, em lotes)
     const precisaDetalhe = !c && !!produto?.id;
     return { ordem, skuOrigem: sku, dados, extra: { avisos, blingId: produto?.id ? Number(produto.id) : null }, carregado: !precisaDetalhe };
@@ -235,7 +249,8 @@ async function completarComBling(item: any, campos: string[], origem: any, desti
   const campo = (id: number) => String(custom.find((x: any) => Number(x?.idCampoCustomizado) === id)?.valor ?? '').trim();
   const dados = { ...item.dados };
   const avisos: string[] = [...(item.extra?.avisos || [])];
-  if (usa('descricaoPeca') && detail.descricaoCurta) {
+  const daOrigem = usa('descricaoPeca') || !textoPlano(destino.descricaoModelo);
+  if (daOrigem && detail.descricaoCurta) {
     const r = adaptarTexto(String(detail.descricaoCurta), origem, destino);
     dados.descricaoPeca = r.texto;
     if (r.aviso) avisos.push(r.aviso);
@@ -247,6 +262,7 @@ async function completarComBling(item: any, campos: string[], origem: any, desti
     dados.profundidade = dados.profundidade ?? positivo(detail.dimensoes?.profundidade);
   }
   if (usa('numeroPeca')) dados.numeroPeca = dados.numeroPeca || campo(BLING_NUMERO_PECA_CAMPO_ID);
+  if (!daOrigem) dados.descricaoPeca = preencherPN(dados.descricaoPeca, dados.numeroPeca);
   if (usa('urlRef')) dados.urlRef = dados.urlRef || campo(BLING_URL_REF_CAMPO_ID);
   if (usa('precoVenda') && !dados.precoVenda) dados.precoVenda = positivo(detail.preco) ?? 0;
   if (usa('localizacao') && !dados.localizacao) {
@@ -444,6 +460,10 @@ export function criarCopiaMotoRouter(deps: Deps) {
         if (String(antes ?? '') === String(valor ?? '')) continue;
         dados[campo] = valor;
         mudancas.push({ em, por: usuario(req), campo, de: antes, para: valor });
+      }
+      // mudou o numero da peca: atualiza tambem a linha do codigo PN no texto
+      if (mudancas.some((m) => m.campo === 'numeroPeca') && !mudancas.some((m) => m.campo === 'descricaoPeca')) {
+        dados.descricaoPeca = preencherPN(String(dados.descricaoPeca || ''), dados.numeroPeca);
       }
       if (dados.sucata && dados.pecaRestrita) return res.status(400).json({ error: 'Marque Sucata ou Restrita, não as duas.' });
       if (!dados.titulo) return res.status(400).json({ error: 'O título não pode ficar vazio.' });
