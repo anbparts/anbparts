@@ -46,26 +46,57 @@ const numero = (v: any) => (v == null || v === '' || !Number.isFinite(Number(v))
 const positivo = (v: any) => { const n = numero(v); return n != null && n > 0 ? n : null; };
 const escaparRegex = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Tira o sufixo da moto de origem do fim do titulo (inclusive quando o titulo de 60 caracteres cortou o sufixo no meio).
-function removerSufixo(titulo: string, sufixo: string): { parte: string; ok: boolean } {
-  const t = espacos(titulo);
-  const sf = espacos(sufixo);
-  if (!sf) return { parte: t, ok: false };
+// Separa o titulo em: parte (nome da peca, sem a moto) e marcador de usado ("- Usado", "Usado", "Usd"), que volta no fim.
+// A moto e' removida de qualquer posicao: pelo sufixo configurado ou por "marca modelo ano" / "modelo ano" etc.
+function separarTitulo(titulo: string, moto: any): { parte: string; usado: string; ok: boolean } {
+  let t = espacos(titulo);
+  let usado = '';
+  const marcado = t.match(/(?:\s*[-–—]\s*|\s+)(?:usad[oa]|usd)(?![A-Za-zÀ-ÿ])\.?/i);
+  if (marcado && marcado.index !== undefined) {
+    usado = marcado[0].trim();
+    t = espacos(`${t.slice(0, marcado.index)} ${t.slice(marcado.index + marcado[0].length)}`);
+  }
+
+  const sufixo = espacos(moto?.sufixoTitulo);
+  const marca = espacos(moto?.marca);
+  const modelo = espacos(moto?.modelo);
+  const ano = String(moto?.ano || '');
+  const comMarca = sufixo && marca && !norm(sufixo).startsWith(norm(marca)) ? `${marca} ${sufixo}` : '';
+  const candidatos = [comMarca, sufixo, `${marca} ${modelo} ${ano}`, `${marca} ${modelo}`, `${modelo} ${ano}`, modelo]
+    .map((c) => norm(c))
+    .filter((c) => c.length >= 4)
+    .sort((a, b) => b.length - a.length);
+
+  const limpar = (v: string) => espacos(v).replace(/^[-–—|,\s]+|[-–—|,\s]+$/g, '').trim();
   const nt = norm(t);
-  const nsf = norm(sf);
-  if (nt.endsWith(nsf)) return { parte: t.slice(0, t.length - sf.length).trim(), ok: true };
-  if (t.length >= 56) {
-    for (let k = nsf.length - 1; k >= 4; k -= 1) {
-      const pedaco = nsf.slice(0, k).trim();
-      if (nt.endsWith(` ${pedaco}`)) return { parte: t.slice(0, t.length - pedaco.length).trim(), ok: true };
+  for (const c of candidatos) {
+    const achado = nt.match(new RegExp(`(^|[^A-Z0-9])${escaparRegex(c)}(?![A-Z0-9])`));
+    if (achado && achado.index !== undefined) {
+      const i = achado.index + achado[1].length;
+      return { parte: limpar(`${t.slice(0, i)} ${t.slice(i + c.length)}`), usado, ok: true };
     }
   }
-  return { parte: t, ok: false };
+  // titulo de 60 caracteres que cortou o nome da moto no meio
+  if (espacos(titulo).length >= 56) {
+    for (const c of candidatos) {
+      for (let k = c.length - 1; k >= 4; k -= 1) {
+        const pedaco = c.slice(0, k).trim();
+        if (nt.endsWith(` ${pedaco}`)) return { parte: limpar(t.slice(0, t.length - pedaco.length)), usado, ok: true };
+      }
+    }
+  }
+  return { parte: limpar(t), usado, ok: false };
 }
 
-function montarTitulo(parte: string, sufixo: string) {
-  const completo = espacos(`${parte} ${sufixo || ''}`);
-  return { titulo: completo.slice(0, 60).trim(), cortado: completo.length > 60 };
+// parte + sufixo do destino + marcador de usado. Passando de 60, corta o nome da peca para o fim ficar inteiro.
+function montarTitulo(parte: string, sufixo: string, usado: string) {
+  const fim = espacos(`${sufixo || ''} ${usado}`);
+  const completo = espacos(`${parte} ${fim}`);
+  if (completo.length <= 60) return { titulo: completo, cortado: false };
+  const sobra = Math.max(0, 60 - fim.length - 1);
+  let curta = parte.slice(0, sobra);
+  if (parte.charAt(sobra) !== ' ' && curta.lastIndexOf(' ') > 0) curta = curta.slice(0, curta.lastIndexOf(' '));
+  return { titulo: espacos(`${curta} ${fim}`).slice(0, 60).trim(), cortado: true };
 }
 
 function adaptarTexto(texto: string, origem: any, destino: any): { texto: string; aviso: string | null } {
@@ -182,16 +213,16 @@ async function montarItens(origem: any, destino: any, campos: string[]) {
     const produto = produtos.get(sku) || null;
 
     const tituloOrigem = espacos(c?.descricao || p?.descricao || produto?.nome || sku);
-    const { parte, ok } = removerSufixo(tituloOrigem, origem.sufixoTitulo || '');
-    const { titulo, cortado } = montarTitulo(parte, destino.sufixoTitulo || '');
+    const { parte, usado, ok } = separarTitulo(tituloOrigem, origem);
+    const { titulo, cortado } = montarTitulo(parte, destino.sufixoTitulo || '', usado);
 
     const emPrejuizo = unidades.filter((u) => u.emPrejuizo).length;
     const restrita = Boolean(c?.pecaRestrita) || (unidades.length > 0 && emPrejuizo === unidades.length);
     const sucata = !restrita && (Boolean(c?.sucata) || (unidades.length > 0 && unidades.every((u) => u.sucata)));
 
     const avisos: string[] = [];
-    if (!ok) avisos.push('Sufixo da origem não encontrado no título: revise');
-    if (cortado) avisos.push('Título cortado em 60 caracteres');
+    if (!ok) avisos.push('Nome da moto de origem não encontrado no título: revise');
+    if (cortado) avisos.push('Nome da peça encurtado para caber em 60 caracteres');
     if (emPrejuizo && emPrejuizo < unidades.length) avisos.push(`${emPrejuizo} de ${unidades.length} unidades da origem estão em prejuízo`);
     if (unidades.some((u) => u.detranEtiqueta) || c?.detranEtiqueta) avisos.push('Na origem tinha etiqueta Detran: informe a nova, se houver');
 
@@ -393,7 +424,7 @@ export function criarCopiaMotoRouter(deps: Deps) {
         (prisma as any).cadastroPeca.findMany({ where: { motoId: copia.destinoId }, select: { idPeca: true, descricao: true } }) as Promise<any[]>,
       ]);
       // avisa quando o destino ja tem uma peca com o mesmo nome (fora as criadas por esta copia)
-      const chave = (titulo: string) => norm(removerSufixo(titulo, destino?.sufixoTitulo || '').parte);
+      const chave = (titulo: string) => norm(separarTitulo(titulo, destino).parte);
       const criadosAqui = new Set(itens.map((i) => baseSku(i.skuCriado)).filter(Boolean));
       const existentes = new Map<string, string>();
       for (const r of [...pecas, ...cadastros]) {
@@ -524,7 +555,7 @@ export function criarCopiaMotoRouter(deps: Deps) {
           motoId: copia.destinoId,
           idPeca: sugestao,
           descricao: d.titulo,
-          descricaoPecaTitulo: removerSufixo(d.titulo, destino?.sufixoTitulo || '').parte || d.titulo,
+          descricaoPecaTitulo: separarTitulo(d.titulo, destino).parte || d.titulo,
           descricaoPeca: d.descricaoPeca || null,
           precoVenda: Number(d.precoVenda) || 0,
           condicao: d.condicao,

@@ -82,6 +82,29 @@ function Barra({ fatias, total }: { fatias: { valor: number; cor: string }[]; to
   );
 }
 
+// Mesmo editor do cadastro manual: mostra o texto formatado, com negrito, italico e sublinhado.
+function EditorTexto({ html, travado, onSalvar }: { key?: string; html: string; travado: boolean; onSalvar: (v: string) => void }) {
+  const area = useRef<HTMLDivElement>(null);
+  const inicial = useRef(html);
+  useEffect(() => { if (area.current) area.current.innerHTML = inicial.current; }, []);
+  const formatos: [string, string, any][] = [['bold', 'B', { fontWeight: 800 }], ['italic', 'I', { fontStyle: 'italic' }], ['underline', 'U', { textDecoration: 'underline' }]];
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 7, overflow: 'hidden', background: 'var(--white)' }}>
+      {!travado && (
+        <div style={{ display: 'flex', gap: 4, padding: '6px 10px', background: '#f8fafc', borderBottom: '1px solid var(--border)' }}>
+          {formatos.map(([cmd, nome, estilo]) => (
+            <button key={cmd} type="button" onMouseDown={(e) => { e.preventDefault(); document.execCommand(cmd, false); }}
+              style={{ ...estilo, border: '1px solid var(--border)', background: 'var(--white)', borderRadius: 4, padding: '3px 10px', fontSize: 13, cursor: 'pointer', fontFamily: 'serif' }}>{nome}</button>
+          ))}
+        </div>
+      )}
+      <div ref={area} contentEditable={!travado} suppressContentEditableWarning
+        onBlur={() => { const v = area.current?.innerHTML || ''; if (v !== inicial.current) { inicial.current = v; onSalvar(v); } }}
+        style={{ padding: '10px 12px', fontSize: 12.5, color: 'var(--gray-800)', minHeight: 130, maxHeight: 340, overflowY: 'auto', whiteSpace: 'pre-wrap', outline: 'none' }} />
+    </div>
+  );
+}
+
 export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone: boolean; tiposDetran: string[]; onCriado: () => void }) {
   const [tela, setTela] = useState<'inicio' | 'nova' | 'revisao'>('inicio');
   const [copias, setCopias] = useState<any[]>([]);
@@ -467,9 +490,7 @@ export default function CopiarMoto({ isPhone, tiposDetran, onCriado }: { isPhone
         </div>
         <div>
           <label style={rotulo}>Texto do anúncio</label>
-          <textarea key={`${item.id}-texto-${item.dados.descricaoPeca}`} disabled={travado} style={{ ...input, minHeight: 130, resize: 'vertical' }}
-            defaultValue={String(item.dados.descricaoPeca || '').replace(/<br\s*\/?>/gi, '\n')}
-            onBlur={(e) => { if (e.target.value !== String(item.dados.descricaoPeca || '').replace(/<br\s*\/?>/gi, '\n')) salvar(item, { descricaoPeca: e.target.value }); }} />
+          <EditorTexto key={`${item.id}-texto-${item.dados.descricaoPeca}`} html={String(item.dados.descricaoPeca || '')} travado={travado} onSalvar={(v) => salvar(item, { descricaoPeca: v })} />
         </div>
         {(item.historico || []).length > 0 && (
           <div>
