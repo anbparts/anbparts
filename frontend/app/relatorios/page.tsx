@@ -13,6 +13,7 @@ import DREPage from '../dre/page';
 import CurvaAbcPage from '../curva-abc/page';
 import RelatorioVendasPage from '../bling/relatorio-vendas/page';
 import MarkupTab from '../estoque/MarkupTab';
+import OperacionalTab from './OperacionalTab';
 
 // Relatorios (Financeiro): reune, em abas, os relatorios financeiros. Cada aba e' a pagina original inteira (com as abas e botoes que ela ja tem).
 // O acesso de cada aba segue o perfil da pagina original.
@@ -26,6 +27,7 @@ const ABAS: Aba[] = [
   { id: 'curva-abc', label: 'Curva ABC', href: '/curva-abc', Pagina: CurvaAbcPage },
   { id: 'relatorio-vendas', label: 'Relatório de Vendas', href: '/bling/relatorio-vendas', Pagina: RelatorioVendasPage },
   { id: 'markup', label: 'Markup', href: '', Pagina: MarkupAba },
+  { id: 'operacional', label: 'Operacional', href: '/cadastro', Pagina: OperacionalTab },
 ];
 
 function MarkupAba() {
@@ -68,7 +70,7 @@ export default function RelatoriosPage() {
       <div style={{ minHeight: 'var(--topbar-h)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: isPhone ? '12px 14px' : '10px 28px', background: 'var(--white)', borderBottom: '1px solid var(--border)', position: 'sticky', top: 0, zIndex: 60, gap: 12, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontSize: 17, fontWeight: 600, color: 'var(--gray-800)', letterSpacing: '-0.3px' }}>Relatórios</div>
-          <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 2 }}>Financeiro (despesas x receitas e capital de giro), faturamento, DRE, curva ABC, vendas e markup</div>
+          <div style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 2 }}>Financeiro (despesas x receitas e capital de giro), faturamento, DRE, curva ABC, vendas, markup e operacional</div>
         </div>
       </div>
       {visiveis.length ? (

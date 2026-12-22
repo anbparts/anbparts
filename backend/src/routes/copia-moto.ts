@@ -1,5 +1,6 @@
 // Copiar Moto: monta um rascunho com as pecas de uma moto (origem) para revisar e criar em massa no Pre-Cadastro de outra
 // moto (destino). A criacao usa a mesma funcao do cadastro manual (injetada por cadastro.ts).
+import { registrarAutorCadastro } from './relatorio-operacional';
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { blingReq, fetchBlingProductDetailById, resolveBlingLocation } from './bling';
@@ -580,6 +581,8 @@ export function criarCopiaMotoRouter(deps: Deps) {
         }, { aguardarPasta: true });
 
         if (r.status >= 300) return await falhar(String(r.body?.error || 'Erro ao criar o pré-cadastro'));
+
+        await registrarAutorCadastro(r.body.id, usuario(req));
 
         const avisos: string[] = [];
         if (r.body?._pastaOk === false) avisos.push('A pasta no Drive não foi criada: confira');

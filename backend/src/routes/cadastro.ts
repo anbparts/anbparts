@@ -19,6 +19,7 @@ import { carregarAnuncioBase } from '../lib/anuncioBase';
 import { validarEtiquetasParaSku, etiquetasDoTexto, criarContextoDivergencias } from '../lib/detranEtiquetasCompradas';
 import { aplicarCategoriaAoFinalizar } from '../lib/sugestaoCategoria';
 import { criarCopiaMotoRouter } from './copia-moto';
+import { registrarAutorCadastro } from './relatorio-operacional';
 
 const CAMPOS_COMPLETOS_WHERE = {
   peso: { not: null as null },
@@ -697,6 +698,7 @@ async function criarPreCadastro(dados: any, opts: { aguardarPasta?: boolean } = 
 cadastroRouter.post('/', requireCadastroAction('criar_pre_cadastro'), async (req, res, next) => {
   try {
     const resultado = await criarPreCadastro(req.body);
+    if (resultado.status < 300) await registrarAutorCadastro((resultado.body as any)?.id, (req as any).authUser?.username);
     res.status(resultado.status).json(resultado.body);
   } catch (e) { next(e); }
 });
