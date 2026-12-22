@@ -1,6 +1,7 @@
 import { prisma } from './prisma';
 import { getWhatsappConfig, sendWhatsappTemplate, listWhatsappTemplates } from './whatsapp';
 import { listarPastasPendentesTratamento } from './fotos-cadastro';
+import { registrarFotosLiberadas } from './foto-etapas';
 
 // Rotina que avisa por WhatsApp os SKUs com fotos pendentes de tratamento no Drive.
 // Roda no intervalo configurado (Conf. Meta). Avisa cada SKU uma unica vez (tabela de controle).
@@ -81,6 +82,7 @@ async function executarRotina() {
   }
 
   const pendentes = await listarPastasPendentesTratamento();
+  await registrarFotosLiberadas(pendentes.map((p) => p.sku)); // data para o Relatorio Operacional
   if (!pendentes.length) return;
 
   // Dedup: remove os SKUs ja avisados.

@@ -1,5 +1,6 @@
 import { prisma } from './prisma';
 import { escanearFotosDrive } from './fotos-cadastro';
+import { registrarFotosTratadas } from './foto-etapas';
 import { sendResendEmail, renderAlertEmailLayout, renderEmailPanel } from './email';
 import { getConfiguracaoGeral, DEFAULT_RESEND_FROM } from './configuracoes-gerais';
 
@@ -120,6 +121,7 @@ async function tick() {
       if (!atuais.has(sku)) atuais.set(sku, { sku, nome: p.nome || '', fotos: p.fotosForaPadrao || 0, zips: p.zips || 0 });
     }
     const skusAtuais = Array.from(atuais.keys());
+    await registrarFotosTratadas(skusAtuais); // data para o Relatorio Operacional
 
     // Poda: remove dos "avisados" os SKUs que não estão mais no scan (foram processados/movidos).
     // Assim, se reaparecerem com fotos novas no futuro, avisam de novo.

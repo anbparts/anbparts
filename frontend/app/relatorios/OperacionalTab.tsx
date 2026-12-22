@@ -150,6 +150,37 @@ export default function OperacionalTab() {
               : 'O acompanhamento de pendências ainda não rodou. Os dois números começam a aparecer com as peças pré-cadastradas depois da primeira verificação.'}
           </div>
 
+          {dados.fotos && (
+            <div style={CARTAO}>
+              <div style={TITULO}>Fotos (em SKUs)</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
+                <Numero titulo="Liberadas para tratamento no período" valor={num(dados.fotos.liberadas)} cor="#d97706">Avisadas no WhatsApp</Numero>
+                <Numero titulo="Tratadas no período" valor={num(dados.fotos.tratadas)} cor="#0891b2">
+                  {dados.fotos.tempoTratamento.media == null ? 'Ainda sem tempo médio' : `Em média ${num(dados.fotos.tempoTratamento.media)} dias para tratar`}
+                </Numero>
+                <Numero titulo="Processadas no período" valor={num(dados.fotos.processadas)} cor={VERDE}>
+                  {dados.fotos.tempoProcessar.media == null ? 'Ainda sem tempo médio' : `Em média ${num(dados.fotos.tempoProcessar.media)} dias para processar`}
+                </Numero>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: isPhone ? '1fr' : '1fr 1fr', gap: 16, marginTop: 14 }}>
+                {[
+                  { titulo: 'Esperando tratamento hoje', lista: dados.fotos.filaTratamento },
+                  { titulo: 'Prontas, esperando processar', lista: dados.fotos.filaProcessar },
+                ].map((fila) => (
+                  <div key={fila.titulo}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-800)', marginBottom: 6 }}>{fila.titulo}: {num(fila.lista.length)}</div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 140, overflowY: 'auto' }}>
+                      {fila.lista.map((f: any) => (
+                        <span key={f.sku} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '3px 8px', fontSize: 12, color: f.dias > 7 ? '#b45309' : 'var(--gray-800)' }}>{f.sku} · {num(f.dias)} d</span>
+                      ))}
+                      {!fila.lista.length && <span style={APOIO}>Nada na fila.</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div style={CARTAO}>
             <div style={TITULO}>Mês a mês (12 meses até a data final, em SKUs)</div>
             <div style={{ display: 'flex', gap: 16, marginBottom: 10, ...APOIO }}>

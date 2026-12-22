@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import { inflateRawSync } from 'zlib';
 import { shopeeGetItemBaseInfo, shopeeUploadImage, shopeeUpdateItemImages } from './shopee-api';
 import { magaluGetSku, magaluUpdateSkuImages } from './magalu-api';
+import { registrarFotosProcessadas } from './foto-etapas';
 const GOOGLE_DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3';
 
 // Leitor de ZIP nativo (sem dependencia externa). Le pela central directory:
@@ -802,6 +803,7 @@ export async function processarPastaFotosDrive(pastaId: string, resultado: FotoD
     }
 
     resultado.status = 'processado';
+    await registrarFotosProcessadas(resultado.sku); // data para o Relatorio Operacional
     if (falhasDelete) {
       resultado.mensagem = `Processado, mas ${falhasDelete} arquivo(s) antigo(s) nao puderam ser removidos${primeiroErroDelete ? `: ${primeiroErroDelete}` : '.'}`;
     } else if (foiPraLixeira) {

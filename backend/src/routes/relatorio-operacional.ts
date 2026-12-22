@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
+import { garantirTabelaFotoEtapa, skuFoto } from '../lib/foto-etapas';
 
 export const relatorioOperacionalRouter = Router();
 
@@ -212,6 +213,35 @@ relatorioOperacionalRouter.get('/', async (req, res, next) => {
       (semAnuncio(baseSku(p.idPeca)) ? semRevenda : anunciadas).unidades += 1;
     }
 
+    // Fotos: etapas por SKU (datas vindas dos avisos de WhatsApp/e-mail e do processamento)
+    await garantirTabelaFotoEtapa();
+    const etapas: any[] = await prisma.$queryRawUnsafe(`SELECT * FROM "FotoEtapa"`);
+    const skusDaMoto = motoId ? new Set([...cadastros, ...pecas].map((x) => skuFoto(x.idPeca))) : null;
+    const fotos = { liberadas: 0, tratadas: 0, processadas: 0 };
+    const filaTratamento: any[] = [];
+    const filaProcessar: any[] = [];
+    const temposTratamento: number[] = [];
+    const temposProcessar: number[] = [];
+    for (const f of etapas) {
+      if (sucataSku.has(f.sku) || (skusDaMoto && !skusDaMoto.has(f.sku))) continue;
+      const lib = f.liberadaEm ? dia(f.liberadaEm) : '';
+      const trat = f.tratadaEm ? dia(f.tratadaEm) : '';
+      const proc = f.processadaEm ? dia(f.processadaEm) : '';
+      if (lib && noPeriodo(lib)) fotos.liberadas += 1;
+      if (trat && noPeriodo(trat)) {
+        fotos.tratadas += 1;
+        if (lib && lib <= trat) temposTratamento.push(diasEntre(lib, trat));
+      }
+      if (proc && noPeriodo(proc)) {
+        fotos.processadas += 1;
+        if (trat && trat <= proc) temposProcessar.push(diasEntre(trat, proc));
+      }
+      if (f.aguardandoTratamento && lib) filaTratamento.push({ sku: f.sku, dias: Math.max(0, diasEntre(lib, hoje)) });
+      if (f.aguardandoProcessar && trat) filaProcessar.push({ sku: f.sku, dias: Math.max(0, diasEntre(trat, hoje)) });
+    }
+    filaTratamento.sort((a, b) => b.dias - a.dias);
+    filaProcessar.sort((a, b) => b.dias - a.dias);
+
     pendentes.sort((a, b) => b.dias - a.dias || String(a.sku).localeCompare(String(b.sku)));
 
     res.json({
@@ -221,6 +251,7 @@ relatorioOperacionalRouter.get('/', async (req, res, next) => {
       anunciadas,
       semRevenda,
       tempo: resumoTempo(tempos),
+      fotos: { ...fotos, filaTratamento, filaProcessar, tempoTratamento: resumoTempo(temposTratamento), tempoProcessar: resumoTempo(temposProcessar) },
       tempoComPendencia: resumoTempo(temposComPendencia),
       tempoPronta: resumoTempo(temposPronta),
       verificacao: { rodando: estadoVerificacao.rodando, erro: estadoVerificacao.erro, ultima: ultimaVerificacao, desde: inicioAcomp },
