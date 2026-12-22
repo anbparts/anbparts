@@ -6,6 +6,7 @@ import { useAuth } from '@/lib/auth';
 import { canProcessAction } from '@/lib/permissions';
 import { useIsPhone } from '@/lib/use-is-phone';
 import CanalBadge, { canalEtiqueta } from '@/components/ui/CanalBadge';
+import PecaDetalheNovaModal from '../../estoque/PecaDetalheNovaModal';
 
 const API = API_BASE;
 
@@ -52,6 +53,31 @@ export default function BlingPedidosPage() {
   const [sincronizando, setSincronizando] = useState(false);
   const [danfeId, setDanfeId] = useState<string | null>(null);
   const pollRef = useRef<any>(null);
+  // Popup "Detalhes da Peça" do Estoque, so para consulta (sem editar nem trocar a foto)
+  const [pecaDetalhe, setPecaDetalhe] = useState<any | null>(null);
+  const [pecaDetalheLoading, setPecaDetalheLoading] = useState('');
+
+  async function abrirPecaDetalhe(sku: string, pedido?: any) {
+    const codigo = String(sku || '').trim().toUpperCase();
+    if (!codigo || pecaDetalheLoading) return;
+    setPecaDetalheLoading(codigo);
+    try {
+      const resp = await fetch(`${API}/pecas?sku=${encodeURIComponent(codigo)}&per=50`, { credentials: 'include' });
+      const lista = await resp.json().catch(() => null);
+      if (!resp.ok) { alert(lista?.error || `Erro ao abrir a peça ${codigo}`); return; }
+      const base = (v: any) => String(v || '').trim().toUpperCase().replace(/-\d+$/, '');
+      const candidatas: any[] = (lista?.data || []).filter((x: any) => base(x.idPeca) === base(codigo));
+      // prefere a unidade vendida neste pedido; depois o SKU exato; depois a primeira do SKU
+      const doPedido = candidatas.find((x: any) => (pedido?.id && String(x.blingPedidoId || '') === String(pedido.id)) || (pedido?.numero && String(x.blingPedidoNum || '') === String(pedido.numero)));
+      const peca = doPedido || candidatas.find((x: any) => String(x.idPeca || '').toUpperCase() === codigo) || candidatas[0];
+      if (!peca) { alert(`Peça ${codigo} não encontrada no estoque.`); return; }
+      setPecaDetalhe(peca);
+    } catch (e: any) {
+      alert(`Erro ao abrir a peça ${codigo}: ${e?.message || e}`);
+    } finally {
+      setPecaDetalheLoading('');
+    }
+  }
 
   async function chamar(path: string, init?: RequestInit) {
     const resp = await fetch(`${API}${path}`, { credentials: 'include', ...init });
@@ -305,6 +331,14 @@ export default function BlingPedidosPage() {
           )}
         </div>
       </div>
+      <PecaDetalheNovaModal
+        open={Boolean(pecaDetalhe)}
+        peca={pecaDetalhe}
+        onClose={() => setPecaDetalhe(null)}
+        canEditarPeca={false}
+        canTrocarFotoCapa={false}
+        viewportMode={isPhone ? 'phone' : 'desktop'}
+      />
     </>
   );
 
@@ -318,7 +352,18 @@ export default function BlingPedidosPage() {
             <tbody>
               {d.itens.map((i: any, idx: number) => (
                 <tr key={idx}>
-                  <td style={{ ...s.td, fontFamily: 'JetBrains Mono, monospace', fontWeight: 600 }}>{i.sku || '—'}</td>
+                  <td style={{ ...s.td, fontFamily: 'JetBrains Mono, monospace', fontWeight: 600 }}>
+                    {i.sku ? (
+                      <button
+                        type="button"
+                        onClick={(e) => { if (e.ctrlKey || e.metaKey) { navigator.clipboard.writeText(i.sku); return; } abrirPecaDetalhe(i.sku, p); }}
+                        style={{ background: 'none', border: 'none', padding: 0, cursor: pecaDetalheLoading ? 'wait' : 'pointer', fontFamily: 'inherit', fontSize: 'inherit', fontWeight: 600, color: 'var(--blue-500)' }}
+                        title="Ver detalhes · Ctrl+Clique para copiar o SKU"
+                      >
+                        {i.sku}
+                      </button>
+                    ) : '—'}
+                  </td>
                   <td style={{ ...s.td, color: 'var(--ink-soft)' }}>{i.descricao || '—'}</td>
                   <td style={{ ...s.td, textAlign: 'right' }}>{i.quantidade}</td>
                   <td style={{ ...s.td, textAlign: 'right' }}>{brl(i.valor)}</td>
