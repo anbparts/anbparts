@@ -48,6 +48,8 @@ export default function OperacionalTab() {
   const [erro, setErro] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [todas, setTodas] = useState(false);
+  const [filtroPend, setFiltroPend] = useState('');
+  const [recarga, setRecarga] = useState(0);
 
   useEffect(() => {
     let vivo = true;
@@ -64,12 +66,37 @@ export default function OperacionalTab() {
       .catch((e) => { if (vivo) { setDados(null); setErro(e.message || 'Falha ao carregar'); } })
       .then(() => { if (vivo) setCarregando(false); });
     return () => { vivo = false; };
-  }, [periodo.de, periodo.ate, motoId]);
+  }, [periodo.de, periodo.ate, motoId, recarga]);
+
+  // enquanto o servidor verifica as pendencias, atualiza a tela sozinha
+  const verificando = Boolean(dados?.verificacao?.rodando);
+  useEffect(() => {
+    if (!verificando) return;
+    const t = setTimeout(() => setRecarga((n) => n + 1), 8000);
+    return () => clearTimeout(t);
+  }, [verificando, dados]);
+
+  async function verificarAgora() {
+    try {
+      const r = await fetch(`${API_BASE}/cadastro/pendencias-operacional`, { method: 'POST', credentials: 'include' });
+      if (!r.ok) throw new Error(`Erro ${r.status}`);
+      setRecarga((n) => n + 1);
+    } catch (e: any) {
+      setErro(e.message || 'Falha ao verificar');
+    }
+  }
 
   const maiorMes = dados ? Math.max(1, ...dados.meses.map((m: any) => Math.max(m.preCadastradas, m.anunciadas))) : 1;
   const maiorFaixa = dados ? Math.max(1, ...dados.faixas.map((f: any) => f.quantidade)) : 1;
   const pendentes: any[] = dados ? dados.pendentes : [];
-  const visiveis = todas ? pendentes : pendentes.slice(0, 30);
+  // tipo da pendencia sem o detalhe entre parenteses, para agrupar
+  const tipos = (p: any): string[] => p.pendencias == null ? ['não verificada'] : p.pendencias.length ? p.pendencias.map((x: string) => x.split(' (')[0]) : ['pronta para finalizar'];
+  const contagem: Record<string, number> = {};
+  pendentes.forEach((p) => tipos(p).forEach((t) => { contagem[t] = (contagem[t] || 0) + 1; }));
+  const prontas = contagem['pronta para finalizar'] || 0;
+  const comPendencia = pendentes.filter((p) => p.pendencias && p.pendencias.length).length;
+  const filtradas = filtroPend && contagem[filtroPend] ? pendentes.filter((p) => tipos(p).indexOf(filtroPend) >= 0) : pendentes;
+  const visiveis = todas ? filtradas : filtradas.slice(0, 30);
 
   return (
     <div style={{ padding: isPhone ? 14 : 28, display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -96,17 +123,31 @@ export default function OperacionalTab() {
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
             <Numero titulo="Pré-cadastradas no período" valor={num(dados.preCadastradas.skus)} cor={AZUL}>
-              SKUs ({num(dados.preCadastradas.unidades)} unidades){dados.preCadastradas.viaCopiaMoto ? `, ${num(dados.preCadastradas.viaCopiaMoto)} pelo Copiar Moto` : ''}
+              códigos (SKUs) criados, somando {num(dados.preCadastradas.unidades)} peças pela quantidade{dados.preCadastradas.viaCopiaMoto ? `, ${num(dados.preCadastradas.viaCopiaMoto)} pelo Copiar Moto` : ''}
             </Numero>
             <Numero titulo="Entraram no estoque e anunciadas" valor={num(dados.anunciadas.skus)} cor={VERDE}>
-              SKUs ({num(dados.anunciadas.unidades)} unidades){dados.semRevenda.skus ? `. Fora daqui: ${num(dados.semRevenda.skus)} de sucata/restrita` : ''}
+              códigos (SKUs), somando {num(dados.anunciadas.unidades)} peças pela quantidade{dados.semRevenda.skus ? `. Fora daqui: ${num(dados.semRevenda.skus)} de sucata/restrita` : ''}
             </Numero>
             <Numero titulo="Tempo médio no pré-cadastro" valor={dados.tempo.media == null ? '-' : `${num(dados.tempo.media)} dias`} cor="#7c3aed">
               {dados.tempo.quantidade ? `Metade em até ${num(dados.tempo.mediana)} dias (${num(dados.tempo.quantidade)} SKUs)` : 'Nenhum SKU saiu do pré-cadastro no período'}
             </Numero>
             <Numero titulo="Paradas no pré-cadastro hoje" valor={num(pendentes.length)} cor="#d97706">
-              {pendentes.length ? `A mais antiga há ${num(pendentes[0].dias)} dias` : 'Nada parado'}
+              {pendentes.length ? `${num(comPendencia)} com pendência, ${num(prontas)} prontas para finalizar. A mais antiga há ${num(pendentes[0].dias)} dias` : 'Nada parado'}
             </Numero>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+            <Numero titulo="Dias com pendência (média)" valor={dados.tempoComPendencia.media == null ? '-' : `${num(dados.tempoComPendencia.media)} dias`} cor="#d97706">
+              Do pré-cadastro até resolver a última pendência
+            </Numero>
+            <Numero titulo="Dias pronta, esperando finalizar (média)" valor={dados.tempoPronta.media == null ? '-' : `${num(dados.tempoPronta.media)} dias`} cor="#0891b2">
+              Sem pendência nenhuma, até entrar no estoque
+            </Numero>
+          </div>
+          <div style={{ ...APOIO, marginTop: -8 }}>
+            {dados.verificacao.desde
+              ? `Esses dois números consideram ${num(dados.tempoComPendencia.quantidade)} SKU(s) pré-cadastrados a partir de ${new Date(dados.verificacao.desde).toLocaleDateString('pt-BR')}, quando o acompanhamento começou.`
+              : 'O acompanhamento de pendências ainda não rodou. Os dois números começam a aparecer com as peças pré-cadastradas depois da primeira verificação.'}
           </div>
 
           <div style={CARTAO}>
@@ -160,12 +201,22 @@ export default function OperacionalTab() {
 
           <div style={CARTAO}>
             <div style={TITULO}>Paradas no pré-cadastro, da mais antiga para a mais nova (todas, sem o filtro de período)</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+              {Object.keys(contagem).sort((a, b) => contagem[b] - contagem[a]).map((t) => (
+                <button key={t} onClick={() => { setFiltroPend(filtroPend === t ? '' : t); setTodas(false); }} style={{ ...CAMPO, cursor: 'pointer', fontSize: 12, borderColor: filtroPend === t ? AZUL : 'var(--border)', color: filtroPend === t ? AZUL : 'var(--gray-800)', fontWeight: filtroPend === t ? 600 : 400 }}>
+                  {t}: {num(contagem[t])}
+                </button>
+              ))}
+              <button onClick={verificarAgora} disabled={verificando} style={{ ...CAMPO, cursor: verificando ? 'default' : 'pointer', fontSize: 12, marginLeft: 'auto' }}>{verificando ? 'Verificando...' : 'Verificar agora'}</button>
+              {dados.verificacao.ultima && <span style={APOIO}>Última: {new Date(dados.verificacao.ultima).toLocaleString('pt-BR')}</span>}
+            </div>
+            {dados.verificacao.erro && <div style={{ color: '#b91c1c', fontSize: 12.5, marginBottom: 8 }}>{dados.verificacao.erro}</div>}
             {!pendentes.length ? <div style={APOIO}>Nenhuma peça parada.</div> : (
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, minWidth: 640 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, minWidth: 820 }}>
                   <thead>
                     <tr style={{ textAlign: 'left', color: 'var(--gray-500)' }}>
-                      {['SKU', 'Descrição', 'Moto', 'Unid.', 'Desde', 'Parada há'].map((t) => <th key={t} style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', fontWeight: 600 }}>{t}</th>)}
+                      {['SKU', 'Descrição', 'Moto', 'Unid.', 'Por que está parada', 'Desde', 'Parada há'].map((t) => <th key={t} style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', fontWeight: 600 }}>{t}</th>)}
                     </tr>
                   </thead>
                   <tbody>
@@ -175,6 +226,9 @@ export default function OperacionalTab() {
                         <td style={{ padding: '6px 8px' }}>{p.descricao}{p.restrita ? ' (restrita)' : ''}{p.sucata ? ' (sucata)' : ''}</td>
                         <td style={{ padding: '6px 8px' }}>{p.moto}</td>
                         <td style={{ padding: '6px 8px' }}>{p.unidades}</td>
+                        <td style={{ padding: '6px 8px', color: p.pendencias == null ? 'var(--gray-500)' : p.pendencias.length ? '#b45309' : '#0891b2' }}>
+                          {p.pendencias == null ? 'Ainda não verificada' : p.pendencias.length ? p.pendencias.join(', ') : `Pronta para finalizar${p.diasPronta ? ` há ${num(p.diasPronta)} dias` : ''}`}
+                        </td>
                         <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{dataBr(p.desde)}</td>
                         <td style={{ padding: '6px 8px', whiteSpace: 'nowrap', color: p.dias > 30 ? '#b91c1c' : p.dias > 7 ? '#b45309' : 'var(--gray-800)' }}>{num(p.dias)} dias</td>
                       </tr>
@@ -183,8 +237,8 @@ export default function OperacionalTab() {
                 </table>
               </div>
             )}
-            {pendentes.length > 30 && (
-              <button onClick={() => setTodas(!todas)} style={{ ...CAMPO, cursor: 'pointer', marginTop: 10 }}>{todas ? 'Mostrar só as 30 mais antigas' : `Mostrar todas (${num(pendentes.length)})`}</button>
+            {filtradas.length > 30 && (
+              <button onClick={() => setTodas(!todas)} style={{ ...CAMPO, cursor: 'pointer', marginTop: 10 }}>{todas ? 'Mostrar só as 30 mais antigas' : `Mostrar todas (${num(filtradas.length)})`}</button>
             )}
           </div>
         </>

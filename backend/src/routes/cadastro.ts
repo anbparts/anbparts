@@ -19,7 +19,7 @@ import { carregarAnuncioBase } from '../lib/anuncioBase';
 import { validarEtiquetasParaSku, etiquetasDoTexto, criarContextoDivergencias } from '../lib/detranEtiquetasCompradas';
 import { aplicarCategoriaAoFinalizar } from '../lib/sugestaoCategoria';
 import { criarCopiaMotoRouter } from './copia-moto';
-import { registrarAutorCadastro } from './relatorio-operacional';
+import { registrarAutorCadastro, gravarPendencias, estadoVerificacao } from './relatorio-operacional';
 
 const CAMPOS_COMPLETOS_WHERE = {
   peso: { not: null as null },
@@ -1000,6 +1000,89 @@ cadastroRouter.post('/fotos/drive', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Pendencias de um SKU do pre-cadastro (dados + imagens). Usada pelo Resumo de status e pelo Relatorio Operacional.
+async function avaliarPendencias(p: any, base: string, zipSkus: Set<string>, ctxEtiquetas: any) {
+  const dadosFaltando: string[] = [];
+  if (p.peso == null || p.largura == null || p.altura == null || p.profundidade == null) dadosFaltando.push('dimensões');
+  if (p.numeroPeca == null || String(p.numeroPeca).trim() === '') dadosFaltando.push('nº peça');
+  if (p.localizacao == null || String(p.localizacao).trim() === '') dadosFaltando.push('localização');
+  if (!(Number(p.precoVenda) > 0)) dadosFaltando.push('preço');
+  if (etiquetaDetranForaDoPadrao(p.detranEtiqueta)) dadosFaltando.push('Etiqueta Detran');
+  if (ctxEtiquetas) {
+    const divergencias = ctxEtiquetas(p.idPeca, p.motoId, p.detranEtiqueta);
+    if (divergencias.length) dadosFaltando.push(`divergência de etiqueta (${divergencias.join('; ')})`);
+  }
+
+  // Imagens (3 estados) — "tratada" exige 2+ arquivos com nome no padrão (Capa/02...):
+  //  completo            = zip na pasta pendente OU 2+ fotos TRATADAS (Capa/02) na moto oficial
+  //  pendente_tratamento = sem zip, sem tratadas, mas 2+ fotos CRUAS (nomes fora do padrão)
+  //  sem_fotos           = nenhuma, só 1 foto, ou só 1 tratada
+  let imagens: 'completo' | 'pendente_tratamento' | 'sem_fotos' = 'sem_fotos';
+  let motivo = 'sem fotos';
+  let falhou = false;
+  if (zipSkus.has(base)) { imagens = 'completo'; motivo = 'zip na pasta'; }
+  else {
+    let tratadas = 0;
+    let cruas = 0;
+    try { const r = await analisarFotosSku(Number(p.motoId), base); tratadas = r.tratadas; cruas = r.cruas; } catch { falhou = true; }
+    if (tratadas >= 2) { imagens = 'completo'; motivo = `${tratadas} fotos tratadas`; }
+    else if (cruas >= 2) { imagens = 'pendente_tratamento'; motivo = `${cruas} fotos cruas sem zip`; }
+    else { imagens = 'sem_fotos'; motivo = (tratadas + cruas) === 1 ? '1 foto (insuficiente)' : 'sem fotos'; }
+  }
+  return { dadosFaltando, imagens, motivo, falhou };
+}
+
+// Relatorio Operacional: fotografa as pendencias do que esta parado (a cada 3h ou pelo botao "Verificar agora").
+async function verificarPendenciasPreCadastro() {
+  if (estadoVerificacao.rodando) return;
+  estadoVerificacao.rodando = true;
+  estadoVerificacao.erro = '';
+  try {
+    const pecas: any[] = await prisma.cadastroPeca.findMany({
+      where: { status: 'pre_cadastro' },
+      select: {
+        id: true, idPeca: true, motoId: true, peso: true, largura: true, altura: true, profundidade: true,
+        numeroPeca: true, localizacao: true, precoVenda: true, detranEtiqueta: true, pecaRestrita: true,
+      },
+    } as any);
+    // sem o Drive nao da pra saber das fotos: melhor nao gravar nada do que marcar tudo como "sem fotos"
+    const scan = await escanearFotosDrive({});
+    const zipSkus = new Set<string>();
+    for (const x of (scan.pastas || [])) { const b = getBaseSku(x.sku || x.nome); if (b) zipSkus.add(b); }
+    const ctxEtiquetas = await criarContextoDivergencias().catch(() => null);
+
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < pecas.length) {
+        const p = pecas[cursor++];
+        // peca restrita nao tem anuncio nem pasta de fotos
+        const fotosDispensadas = Boolean(p.pecaRestrita);
+        const r = await avaliarPendencias(p, getBaseSku(p.idPeca), fotosDispensadas ? new Set([getBaseSku(p.idPeca)]) : zipSkus, ctxEtiquetas);
+        if (r.falhou) continue;
+        const lista = [...r.dadosFaltando];
+        if (r.imagens === 'sem_fotos') lista.push('sem fotos');
+        if (r.imagens === 'pendente_tratamento') lista.push('fotos sem tratamento');
+        await gravarPendencias(p.id, lista);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, pecas.length || 1) }, worker));
+  } catch (e: any) {
+    estadoVerificacao.erro = String(e?.message || 'Falha ao verificar as pendências');
+    console.error('[relatorio-operacional] verificacao de pendencias', e);
+  } finally {
+    estadoVerificacao.rodando = false;
+  }
+}
+
+setTimeout(() => { verificarPendenciasPreCadastro(); }, 60 * 1000);
+setInterval(() => { verificarPendenciasPreCadastro(); }, 3 * 60 * 60 * 1000);
+
+// POST /cadastro/pendencias-operacional — "Verificar agora" do Relatorio Operacional (roda em segundo plano)
+cadastroRouter.post('/pendencias-operacional', (_req, res) => {
+  verificarPendenciasPreCadastro();
+  res.json({ ok: true });
+});
+
 // GET /cadastro/resumo — status de cada SKU da lista filtrada (mesmos filtros da lista):
 // dados do pré-cadastro (dimensões/nº peça/localização/preço), imagens (zip na pasta OU pasta
 // movida pra oficial = completo; senão "Pendente tratamento de imagens") e cadastro no Bling.
@@ -1053,32 +1136,7 @@ cadastroRouter.get('/resumo', async (req, res, next) => {
         const idx = cursor++;
         const p = pecas[idx];
         const base = getBaseSku(p.idPeca);
-        const dadosFaltando: string[] = [];
-        if (p.peso == null || p.largura == null || p.altura == null || p.profundidade == null) dadosFaltando.push('dimensões');
-        if (p.numeroPeca == null || String(p.numeroPeca).trim() === '') dadosFaltando.push('nº peça');
-        if (p.localizacao == null || String(p.localizacao).trim() === '') dadosFaltando.push('localização');
-        if (!(Number(p.precoVenda) > 0)) dadosFaltando.push('preço');
-        if (etiquetaDetranForaDoPadrao((p as any).detranEtiqueta)) dadosFaltando.push('Etiqueta Detran');
-        if (ctxEtiquetas) {
-          const divergencias = ctxEtiquetas(p.idPeca, p.motoId, (p as any).detranEtiqueta);
-          if (divergencias.length) dadosFaltando.push(`divergência de etiqueta (${divergencias.join('; ')})`);
-        }
-
-        // Imagens (3 estados) — "tratada" exige 2+ arquivos com nome no padrão (Capa/02...):
-        //  completo            = zip na pasta pendente OU 2+ fotos TRATADAS (Capa/02) na moto oficial
-        //  pendente_tratamento = sem zip, sem tratadas, mas 2+ fotos CRUAS (nomes fora do padrão)
-        //  sem_fotos           = nenhuma, só 1 foto, ou só 1 tratada
-        let imagens: 'completo' | 'pendente_tratamento' | 'sem_fotos' = 'sem_fotos';
-        let motivo = 'sem fotos';
-        if (zipSkus.has(base)) { imagens = 'completo'; motivo = 'zip na pasta'; }
-        else {
-          let tratadas = 0;
-          let cruas = 0;
-          try { const r = await analisarFotosSku(Number(p.motoId), base); tratadas = r.tratadas; cruas = r.cruas; } catch { /* ignore */ }
-          if (tratadas >= 2) { imagens = 'completo'; motivo = `${tratadas} fotos tratadas`; }
-          else if (cruas >= 2) { imagens = 'pendente_tratamento'; motivo = `${cruas} fotos cruas sem zip`; }
-          else { imagens = 'sem_fotos'; motivo = (tratadas + cruas) === 1 ? '1 foto (insuficiente)' : 'sem fotos'; }
-        }
+        const { dadosFaltando, imagens, motivo } = await avaliarPendencias(p, base, zipSkus, ctxEtiquetas);
 
         const cadastrado = p.status === 'cadastrado';
         const liberada = dadosFaltando.length === 0 && imagens === 'completo';

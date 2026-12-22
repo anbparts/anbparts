@@ -25,6 +25,29 @@ export async function registrarAutorCadastro(cadastroId: any, usuario: any) {
   } catch (e) { console.error('[relatorio-operacional] autor do pre-cadastro', e); }
 }
 
+// Pendencias do que esta parado no pre-cadastro. "liberadoEm" = desde quando esta sem pendencia (volta a nulo se surgir outra).
+let tabelaPendencias: Promise<any> | null = null;
+function garantirTabelaPendencias() {
+  if (!tabelaPendencias) {
+    tabelaPendencias = prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CadastroPecaPendencia" (
+      "cadastroId" INTEGER PRIMARY KEY, "pendencias" JSONB NOT NULL, "liberadoEm" TIMESTAMPTZ,
+      "acompanhadoDesde" TIMESTAMPTZ NOT NULL DEFAULT now(), "verificadoEm" TIMESTAMPTZ NOT NULL DEFAULT now())`)
+      .catch((e) => { tabelaPendencias = null; throw e; });
+  }
+  return tabelaPendencias;
+}
+
+export const estadoVerificacao = { rodando: false, erro: '' };
+
+export async function gravarPendencias(cadastroId: number, pendencias: string[]) {
+  await garantirTabelaPendencias();
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO "CadastroPecaPendencia" ("cadastroId","pendencias","liberadoEm") VALUES ($1, $2::jsonb, CASE WHEN $3 THEN now() END)
+     ON CONFLICT ("cadastroId") DO UPDATE SET "pendencias" = EXCLUDED."pendencias", "verificadoEm" = now(),
+       "liberadoEm" = CASE WHEN $3 THEN COALESCE("CadastroPecaPendencia"."liberadoEm", now()) END`,
+    cadastroId, JSON.stringify(pendencias), pendencias.length === 0);
+}
+
 const baseSku = (v: any) => String(v || '').replace(/-\d+$/, '').toUpperCase().trim();
 
 const fmtDia = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -67,6 +90,18 @@ relatorioOperacionalRouter.get('/', async (req, res, next) => {
     const filtro = motoId ? { motoId } : {};
 
     await garantirTabela();
+    await garantirTabelaPendencias();
+    const linhasPend: any[] = await prisma.$queryRawUnsafe(`SELECT "cadastroId", "pendencias", "liberadoEm", "acompanhadoDesde", "verificadoEm" FROM "CadastroPecaPendencia"`);
+    const pendDe = new Map<number, any>();
+    let inicioAcomp: Date | null = null;
+    let ultimaVerificacao: Date | null = null;
+    for (const l of linhasPend) {
+      pendDe.set(Number(l.cadastroId), l);
+      if (!inicioAcomp || l.acompanhadoDesde < inicioAcomp) inicioAcomp = l.acompanhadoDesde;
+      if (!ultimaVerificacao || l.verificadoEm > ultimaVerificacao) ultimaVerificacao = l.verificadoEm;
+    }
+    const temposComPendencia: number[] = [];
+    const temposPronta: number[] = [];
     const [cadastros, pecas, motos, autores] = await Promise.all([
       prisma.cadastroPeca.findMany({ where: filtro, select: { id: true, motoId: true, idPeca: true, descricao: true, estoque: true, status: true, pecaRestrita: true, sucata: true, createdAt: true } as any }) as Promise<any[]>,
       prisma.peca.findMany({ where: filtro, select: { motoId: true, idPeca: true, cadastro: true, sucata: true } as any }) as Promise<any[]>,
@@ -136,7 +171,10 @@ relatorioOperacionalRouter.get('/', async (req, res, next) => {
         porPessoa.set(autor, (porPessoa.get(autor) || 0) + 1);
       }
       if (c.status === 'pre_cadastro') {
+        const pend = pendDe.get(c.id);
         pendentes.push({
+          pendencias: pend ? pend.pendencias : null,
+          diasPronta: pend?.liberadoEm ? Math.max(0, diasEntre(dia(pend.liberadoEm), hoje)) : null,
           sku: c.idPeca, descricao: c.descricao, moto: nomeMoto.get(c.motoId) || '', desde: criado,
           dias: Math.max(0, diasEntre(criado, hoje)), unidades: Number(c.estoque) || 1,
           restrita: Boolean(c.pecaRestrita), sucata: Boolean(c.sucata),
@@ -149,6 +187,18 @@ relatorioOperacionalRouter.get('/', async (req, res, next) => {
       const dias = Math.max(0, diasEntre(criado, entrou));
       tempos.push(dias);
       faixas[FAIXAS.findIndex((f) => dias <= f.max)].quantidade += 1;
+
+      // separacao com/sem pendencia: so o que foi acompanhado desde que nasceu
+      if (!inicioAcomp || c.createdAt < inicioAcomp) continue;
+      const pend = pendDe.get(c.id);
+      if (!pend) {
+        // entrou antes da primeira verificacao (mesmo dia): nao houve espera
+        if (dias === 0) { temposComPendencia.push(0); temposPronta.push(0); }
+        continue;
+      }
+      const comPendencia = pend.liberadoEm ? Math.min(dias, Math.max(0, diasEntre(criado, dia(pend.liberadoEm)))) : dias;
+      temposComPendencia.push(comPendencia);
+      temposPronta.push(dias - comPendencia);
     }
 
     for (const [sku, d] of Array.from(entrada.entries())) {
@@ -171,6 +221,9 @@ relatorioOperacionalRouter.get('/', async (req, res, next) => {
       anunciadas,
       semRevenda,
       tempo: resumoTempo(tempos),
+      tempoComPendencia: resumoTempo(temposComPendencia),
+      tempoPronta: resumoTempo(temposPronta),
+      verificacao: { rodando: estadoVerificacao.rodando, erro: estadoVerificacao.erro, ultima: ultimaVerificacao, desde: inicioAcomp },
       faixas,
       meses: meses.map((m) => porMes.get(m)),
       porPessoa: Array.from(porPessoa.entries()).map(([usuario, skus]) => ({ usuario, skus })).sort((a, b) => b.skus - a.skus),
