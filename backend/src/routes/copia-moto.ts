@@ -63,7 +63,9 @@ function separarTitulo(titulo: string, moto: any): { parte: string; usado: strin
   const modelo = espacos(moto?.modelo);
   const ano = String(moto?.ano || '');
   const comMarca = sufixo && marca && !norm(sufixo).startsWith(norm(marca)) ? `${marca} ${sufixo}` : '';
-  const candidatos = [comMarca, sufixo, `${marca} ${modelo} ${ano}`, `${marca} ${modelo}`, `${modelo} ${ano}`, modelo]
+  // o ano no titulo nem sempre e' o do cadastro da moto: procura tambem o sufixo sem o ano
+  const sufixoSemAno = espacos(sufixo.replace(/(?:\s+(?:19|20)\d{2}(?:\s*[\/-]\s*\d{2,4})?)+$/, ''));
+  const candidatos = [comMarca, sufixo, sufixoSemAno, `${marca} ${modelo} ${ano}`, `${marca} ${modelo}`, `${modelo} ${ano}`, modelo]
     .map((c) => norm(c))
     .filter((c) => c.length >= 4)
     .sort((a, b) => b.length - a.length);
@@ -74,7 +76,11 @@ function separarTitulo(titulo: string, moto: any): { parte: string; usado: strin
     const achado = nt.match(new RegExp(`(^|[^A-Z0-9])${escaparRegex(c)}(?![A-Z0-9])`));
     if (achado && achado.index !== undefined) {
       const i = achado.index + achado[1].length;
-      return { parte: limpar(`${t.slice(0, i)} ${t.slice(i + c.length)}`), usado, ok: true };
+      // leva junto o ano (ou faixa "2019/2022") que sobrar logo depois do nome da moto, inclusive cortado no fim
+      const resto = t.slice(i + c.length)
+        .replace(/^(?:\s*[-–—\/,aàAÀ]?\s*(?:19|20)\d{2}(?:\s*[\/-]\s*\d{2,4})?(?![A-Za-z0-9]))+/, '')
+        .replace(/^\s+(?:19|20)\d?$/, '');
+      return { parte: limpar(`${t.slice(0, i)} ${resto}`), usado, ok: true };
     }
   }
   // titulo de 60 caracteres que cortou o nome da moto no meio
