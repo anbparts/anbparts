@@ -512,6 +512,11 @@ export default function DashboardPage() {
         { label: 'Total de Pecas:', value: (dash?.totalPecas || 0).toLocaleString('pt-BR') },
         { label: 'Vendidas no sistema:', value: (dash?.totalVendidas || 0).toLocaleString('pt-BR'), pct: pctDoTotalPecas(dash?.totalVendidas) },
         { label: 'Qtd Pecas Prejuizo:', value: (dash?.totalPrejuizo || 0).toLocaleString('pt-BR'), pct: pctDoTotalPecas(dash?.totalPrejuizo) },
+        {
+          label: `Sucata (${dash?.sucataEstoque || 0} em estoque, ${dash?.sucataVendidas || 0} vendidas):`,
+          value: (Number(dash?.sucataEstoque || 0) + Number(dash?.sucataVendidas || 0)).toLocaleString('pt-BR'),
+          pct: pctDoTotalPecas(Number(dash?.sucataEstoque || 0) + Number(dash?.sucataVendidas || 0)),
+        },
       ],
     },
   ];

@@ -281,8 +281,8 @@ faturamentoRouter.get('/dashboard', async (req, res, next) => {
     const [totalMotos, totalPecas, pecasVendidas, pecasDisp, motos, despesas, mercadoLivreSaldo, totalPrejuizo] = await Promise.all([
       prisma.moto.count(),
       prisma.peca.count(),
-      prisma.peca.findMany({ where: { disponivel: false, emPrejuizo: false, dataVenda: { not: null } }, select: { precoML: true, valorLiq: true, valorTaxas: true, valorFrete: true } }),
-      prisma.peca.findMany({ where: { disponivel: true, emPrejuizo: false }, select: { idPeca: true, precoML: true, valorLiq: true } }),
+      (prisma as any).peca.findMany({ where: { disponivel: false, emPrejuizo: false, dataVenda: { not: null } }, select: { precoML: true, valorLiq: true, valorTaxas: true, valorFrete: true, sucata: true } }) as Promise<any[]>,
+      (prisma as any).peca.findMany({ where: { disponivel: true, emPrejuizo: false }, select: { idPeca: true, precoML: true, valorLiq: true, sucata: true } }) as Promise<any[]>,
       prisma.moto.findMany({ select: { precoCompra: true } }),
       prisma.despesa.findMany({ select: { valor: true, categoria: true } }),
       loadDashboardMercadoPagoSaldo(),
@@ -295,8 +295,11 @@ faturamentoRouter.get('/dashboard', async (req, res, next) => {
     const frete         = pecasVendidas.reduce((s, p) => s + Number(p.valorFrete), 0);
     const valorEst      = pecasDisp.reduce((s, p) => s + Number(p.precoML), 0);
     const valorEstLiq   = pecasDisp.reduce((s, p) => s + Number(p.valorLiq), 0);
+    // As quantidades seguem a tela de Estoque (sem sucata); os valores em dinheiro continuam com tudo.
+    const dispSemSucata = pecasDisp.filter((p) => !p.sucata);
+    const vendidasSemSucata = pecasVendidas.filter((p) => !p.sucata);
     const totalIdsDisponiveis = new Set(
-      pecasDisp
+      dispSemSucata
         .map((p) => getBaseSku(p.idPeca))
         .filter(Boolean),
     ).size;
@@ -312,9 +315,11 @@ faturamentoRouter.get('/dashboard', async (req, res, next) => {
     res.json({
       totalMotos,
       totalPecas,
-      totalDisponivel: pecasDisp.length,
+      totalDisponivel: dispSemSucata.length,
       totalIdsDisponiveis,
-      totalVendidas:   pecasVendidas.length,
+      totalVendidas:   vendidasSemSucata.length,
+      sucataEstoque:   pecasDisp.length - dispSemSucata.length,
+      sucataVendidas:  pecasVendidas.length - vendidasSemSucata.length,
       totalPrejuizo,
       receitaBruta,
       receitaLiq,
