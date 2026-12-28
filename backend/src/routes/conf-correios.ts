@@ -17,13 +17,13 @@ confCorreiosRouter.use((req: any, res, next) => {
 async function lerConfig() {
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
     "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
-  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT, ADD COLUMN IF NOT EXISTS "chaveContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoPac" TEXT, ADD COLUMN IF NOT EXISTS "codigoSedex" TEXT, ADD COLUMN IF NOT EXISTS "drContrato" TEXT`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT, ADD COLUMN IF NOT EXISTS "chaveContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoPac" TEXT, ADD COLUMN IF NOT EXISTS "codigoSedex" TEXT, ADD COLUMN IF NOT EXISTS "drContrato" TEXT, ADD COLUMN IF NOT EXISTS "chaveServicos" TEXT`);
   const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
-  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo), chavePrepostagem: txt(c?.chavePrepostagem), chaveContrato: txt(c?.chaveContrato), codigoPac: txt(c?.codigoPac), codigoSedex: txt(c?.codigoSedex), drContrato: txt(c?.drContrato) };
+  return { usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem), numeroContrato: txt(c?.numeroContrato), codigoAdministrativo: txt(c?.codigoAdministrativo), chavePrepostagem: txt(c?.chavePrepostagem), chaveContrato: txt(c?.chaveContrato), codigoPac: txt(c?.codigoPac), codigoSedex: txt(c?.codigoSedex), drContrato: txt(c?.drContrato), chaveServicos: txt(c?.chaveServicos) };
 }
 
-type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string; chavePrepostagem: string; chaveContrato: string; codigoPac: string; codigoSedex: string; drContrato: string };
-const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso, chaveConfigurada: !!c.chavePrepostagem, chaveContratoConfigurada: !!c.chaveContrato, codigoPac: c.codigoPac, codigoSedex: c.codigoSedex, drContrato: c.drContrato });
+type CorreiosCfg = { usuario: string; codigoAcesso: string; cartaoPostagem: string; numeroContrato: string; codigoAdministrativo: string; chavePrepostagem: string; chaveContrato: string; codigoPac: string; codigoSedex: string; drContrato: string; chaveServicos: string };
+const paraTela = (c: CorreiosCfg) => ({ ok: true, usuario: c.usuario, cartaoPostagem: c.cartaoPostagem, numeroContrato: c.numeroContrato, codigoAdministrativo: c.codigoAdministrativo, codigoConfigurado: !!c.codigoAcesso, chaveConfigurada: !!c.chavePrepostagem, chaveContratoConfigurada: !!c.chaveContrato, codigoPac: c.codigoPac, codigoSedex: c.codigoSedex, drContrato: c.drContrato, chaveServicosConfigurada: !!c.chaveServicos });
 
 confCorreiosRouter.get('/', async (_req, res, next) => {
   try { res.json(paraTela(await lerConfig())); } catch (e) { next(e); }
@@ -41,14 +41,15 @@ confCorreiosRouter.post('/', async (req, res, next) => {
       codigoAdministrativo: txt(req.body?.codigoAdministrativo).replace(/\D/g, ''),
       chavePrepostagem: txt(req.body?.chavePrepostagem) || atual.chavePrepostagem, // em branco mantem a salva; nunca volta pra tela
       chaveContrato: txt(req.body?.chaveContrato) || atual.chaveContrato,
+      chaveServicos: txt(req.body?.chaveServicos) || atual.chaveServicos,
       codigoPac: txt(req.body?.codigoPac).replace(/\D/g, ''),
       codigoSedex: txt(req.body?.codigoSedex).replace(/\D/g, ''),
       drContrato: txt(req.body?.drContrato).replace(/\D/g, ''),
     };
     await prisma.$executeRawUnsafe(
-      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo","chavePrepostagem","chaveContrato","codigoPac","codigoSedex","drContrato") VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","chavePrepostagem"=EXCLUDED."chavePrepostagem","chaveContrato"=EXCLUDED."chaveContrato","codigoPac"=EXCLUDED."codigoPac","codigoSedex"=EXCLUDED."codigoSedex","drContrato"=EXCLUDED."drContrato","atualizadoEm"=now()`,
-      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo, novo.chavePrepostagem, novo.chaveContrato, novo.codigoPac, novo.codigoSedex, novo.drContrato,
+      `INSERT INTO "CorreiosConfig" ("id","usuario","codigoAcesso","cartaoPostagem","numeroContrato","codigoAdministrativo","chavePrepostagem","chaveContrato","codigoPac","codigoSedex","drContrato","chaveServicos") VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT ("id") DO UPDATE SET "usuario"=EXCLUDED."usuario","codigoAcesso"=EXCLUDED."codigoAcesso","cartaoPostagem"=EXCLUDED."cartaoPostagem","numeroContrato"=EXCLUDED."numeroContrato","codigoAdministrativo"=EXCLUDED."codigoAdministrativo","chavePrepostagem"=EXCLUDED."chavePrepostagem","chaveContrato"=EXCLUDED."chaveContrato","codigoPac"=EXCLUDED."codigoPac","codigoSedex"=EXCLUDED."codigoSedex","drContrato"=EXCLUDED."drContrato","chaveServicos"=EXCLUDED."chaveServicos","atualizadoEm"=now()`,
+      novo.usuario, novo.codigoAcesso, novo.cartaoPostagem, novo.numeroContrato, novo.codigoAdministrativo, novo.chavePrepostagem, novo.chaveContrato, novo.codigoPac, novo.codigoSedex, novo.drContrato, novo.chaveServicos,
     );
     res.json(paraTela(novo));
   } catch (e) { next(e); }
@@ -99,7 +100,7 @@ async function consultarPorChave(cfg: CorreiosCfg) {
   if (!cfg.numeroContrato) return { falhas: ['Numero do contrato nao salvo.'] };
 
   const falhas: string[] = [];
-  for (const [nome, chave] of [['Chave do contrato', cfg.chaveContrato], ['Chave do cartao de postagem', cfg.chavePrepostagem]]) {
+  for (const [nome, chave] of [['Chave de faturas e rastreio', cfg.chaveServicos], ['Chave do contrato', cfg.chaveContrato], ['Chave do cartao de postagem', cfg.chavePrepostagem]]) {
     if (!chave) { falhas.push(`${nome}: nao salva.`); continue; }
     const ler = (caminho: string) => chamar(`${HOST}/meucontrato/v1/empresas/${cnpj}/contratos/${cfg.numeroContrato}${caminho}`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
     const primeira = await ler('/servicos?page=0&size=100');
@@ -124,7 +125,7 @@ confCorreiosRouter.post('/faturas', async (_req, res) => {
   try {
     const cfg = await lerConfig();
     if (!cfg.numeroContrato) return res.status(400).json({ ok: false, error: 'Salve o numero do contrato antes.' });
-    const chaves = [['chave do contrato', cfg.chaveContrato], ['chave do cartao de postagem', cfg.chavePrepostagem]].filter((c) => c[1]);
+    const chaves = [['chave de faturas e rastreio', cfg.chaveServicos], ['chave do contrato', cfg.chaveContrato], ['chave do cartao de postagem', cfg.chavePrepostagem]].filter((c) => c[1]);
     if (!chaves.length) return res.status(400).json({ ok: false, error: 'Salve a chave de acesso do contrato antes.' });
     const dia = (deslocamento: number) => new Date(Date.now() + deslocamento * 86400000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }).replace(/\//g, '-');
     const dr = cfg.drContrato || '74';

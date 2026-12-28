@@ -8,12 +8,13 @@ const txt = (v: any) => String(v ?? '').trim();
 export async function lerConfigCorreios() {
   await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "CorreiosConfig" (
     "id" INTEGER PRIMARY KEY, "usuario" TEXT, "codigoAcesso" TEXT, "cartaoPostagem" TEXT, "atualizadoEm" TIMESTAMP NOT NULL DEFAULT now())`);
-  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT, ADD COLUMN IF NOT EXISTS "chaveContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoPac" TEXT, ADD COLUMN IF NOT EXISTS "codigoSedex" TEXT, ADD COLUMN IF NOT EXISTS "drContrato" TEXT`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosConfig" ADD COLUMN IF NOT EXISTS "numeroContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoAdministrativo" TEXT, ADD COLUMN IF NOT EXISTS "chavePrepostagem" TEXT, ADD COLUMN IF NOT EXISTS "chaveContrato" TEXT, ADD COLUMN IF NOT EXISTS "codigoPac" TEXT, ADD COLUMN IF NOT EXISTS "codigoSedex" TEXT, ADD COLUMN IF NOT EXISTS "drContrato" TEXT, ADD COLUMN IF NOT EXISTS "chaveServicos" TEXT`);
   const [c] = await prisma.$queryRawUnsafe<any[]>(`SELECT * FROM "CorreiosConfig" WHERE "id" = 1`);
   return {
     usuario: txt(c?.usuario), codigoAcesso: txt(c?.codigoAcesso), cartaoPostagem: txt(c?.cartaoPostagem),
     numeroContrato: txt(c?.numeroContrato), chavePrepostagem: txt(c?.chavePrepostagem),
     chaveContrato: txt(c?.chaveContrato), codigoPac: txt(c?.codigoPac), codigoSedex: txt(c?.codigoSedex), drContrato: txt(c?.drContrato),
+    chaveServicos: txt(c?.chaveServicos), // faturas e rastreio
   };
 }
 
@@ -303,7 +304,7 @@ export async function consultarStatusPrePostagem(id: number) {
 // ---- rastreio (SRO) e logistica reversa ----
 export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: boolean; ultimoEvento: string }> {
   const cfg = await lerConfigCorreios();
-  const chaves = [cfg.chaveContrato, cfg.chavePrepostagem].filter(Boolean);
+  const chaves = [cfg.chaveServicos, cfg.chaveContrato, cfg.chavePrepostagem].filter(Boolean);
   if (!chaves.length) throw new Error('Correios: salve a chave de acesso do contrato em Conf. Conexoes > Correios.');
   let falha = '';
   for (const chave of chaves) {
