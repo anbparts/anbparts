@@ -186,7 +186,7 @@ function garantirTabelaPre() {
       "id" SERIAL PRIMARY KEY, "pedidoId" TEXT NOT NULL, "pedidoNum" TEXT, "servico" TEXT, "preco" NUMERIC(12,2),
       "idPrePostagem" TEXT NOT NULL, "codigoObjeto" TEXT, "status" TEXT NOT NULL DEFAULT 'ativa', "pdfBase64" TEXT,
       "criadoEm" TIMESTAMPTZ NOT NULL DEFAULT now(), "canceladoEm" TIMESTAMPTZ)`)
-      .then(() => prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosPrePostagem" ADD COLUMN IF NOT EXISTS "statusCorreios" TEXT, ADD COLUMN IF NOT EXISTS "statusEm" TIMESTAMPTZ`))
+      .then(() => prisma.$executeRawUnsafe(`ALTER TABLE "CorreiosPrePostagem" ADD COLUMN IF NOT EXISTS "statusCorreios" TEXT, ADD COLUMN IF NOT EXISTS "statusEm" TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS "tipo" TEXT, ADD COLUMN IF NOT EXISTS "idaId" INTEGER, ADD COLUMN IF NOT EXISTS "validade" TEXT`))
       .then(() => prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "CorreiosPrePostagem_pedido_idx" ON "CorreiosPrePostagem" ("pedidoId","status")`))
       .then(() => undefined)
       .catch((e) => { tabelaPre = null; throw e; });
@@ -194,11 +194,11 @@ function garantirTabelaPre() {
   return tabelaPre;
 }
 
-export async function salvarPrePostagem(p: { pedidoId: string; pedidoNum: string; servico: string; preco: number | null; idPrePostagem: string; codigoObjeto: string; pdf: Buffer | null }) {
+export async function salvarPrePostagem(p: { pedidoId: string; pedidoNum: string; servico: string; preco: number | null; idPrePostagem: string; codigoObjeto: string; pdf: Buffer | null; tipo?: 'reversa'; idaId?: number; validade?: string }) {
   await garantirTabelaPre();
   await prisma.$executeRawUnsafe(
-    `INSERT INTO "CorreiosPrePostagem" ("pedidoId","pedidoNum","servico","preco","idPrePostagem","codigoObjeto","pdfBase64") VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    p.pedidoId, p.pedidoNum, p.servico, p.preco, p.idPrePostagem, p.codigoObjeto, p.pdf ? p.pdf.toString('base64') : null,
+    `INSERT INTO "CorreiosPrePostagem" ("pedidoId","pedidoNum","servico","preco","idPrePostagem","codigoObjeto","pdfBase64","tipo","idaId","validade") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    p.pedidoId, p.pedidoNum, p.servico, p.preco, p.idPrePostagem, p.codigoObjeto, p.pdf ? p.pdf.toString('base64') : null, p.tipo || 'ida', p.idaId ?? null, p.validade ?? null,
   );
 }
 
@@ -207,7 +207,7 @@ export async function prePostagemAtiva(pedidoId: string, comPdf = false) {
   await garantirTabelaPre();
   const [r] = await prisma.$queryRawUnsafe<any[]>(
     `SELECT "id","pedidoNum","servico","preco"::float AS preco,"idPrePostagem","codigoObjeto","criadoEm"::text AS "criadoEm"${comPdf ? ',"pdfBase64"' : ''}
-       FROM "CorreiosPrePostagem" WHERE "pedidoId"=$1 AND "status"='ativa' ORDER BY "id" DESC LIMIT 1`, pedidoId,
+       FROM "CorreiosPrePostagem" WHERE "pedidoId"=$1 AND "status"='ativa' AND COALESCE("tipo",'ida')='ida' ORDER BY "id" DESC LIMIT 1`, pedidoId,
   );
   return r || null;
 }
@@ -263,7 +263,7 @@ export async function cancelarPorCodigo(codigoInformado: string) {
 export async function listarPrePostagens() {
   await garantirTabelaPre();
   return prisma.$queryRawUnsafe<any[]>(
-    `SELECT c."id", c."pedidoId", c."pedidoNum", c."servico", c."preco"::float AS preco, c."idPrePostagem", c."codigoObjeto", c."status",
+    `SELECT c."id", c."pedidoId", c."pedidoNum", c."servico", c."preco"::float AS preco, c."idPrePostagem", c."codigoObjeto", c."status", COALESCE(c."tipo",'ida') AS tipo, c."idaId", c."validade",
             c."statusCorreios", c."statusEm"::text AS "statusEm", c."criadoEm"::text AS "criadoEm", c."canceladoEm"::text AS "canceladoEm",
             p."clienteNome" AS cliente, p."entregaCidade" AS cidade, p."entregaUf" AS uf
        FROM "CorreiosPrePostagem" c LEFT JOIN "BlingPedido" p ON p."id" = c."pedidoId"::bigint
@@ -274,7 +274,7 @@ export async function listarPrePostagens() {
 // consulta o status no Correios (GET /prepostagem/v2/prepostagens?id=) e guarda; cancelada/expirada la tira a etiqueta de "ativa"
 export async function consultarStatusPrePostagem(id: number) {
   await garantirTabelaPre();
-  const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "id","idPrePostagem","status" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
+  const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "id","idPrePostagem","codigoObjeto","status" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
   if (!r) throw new Error('Etiqueta nao encontrada.');
   const cfg = await lerConfigCorreios();
   if (!cfg.chavePrepostagem) throw new Error('Correios: salve a chave de acesso do cartao de postagem em Conf. Conexoes > Correios.');
@@ -286,11 +286,48 @@ export async function consultarStatusPrePostagem(id: number) {
   if (!item) throw new Error('Os Correios nao encontraram esta pre-postagem.');
   const nomes: Record<number, string> = { 1: 'Pre-atendido', 2: 'Pre-postado (aguardando postagem)', 3: 'Postado', 4: 'Expirado', 5: 'Cancelado', 6: 'Estornado' };
   const cod = Number(item.statusAtual);
-  const texto = `${nomes[cod] || String(item.descStatusAtual || 'Status ' + cod)}${item.prazoPostagem && cod <= 2 ? ` - postar ate ${String(item.prazoPostagem).slice(0, 10)}` : ''}`;
+  let texto = `${nomes[cod] || String(item.descStatusAtual || 'Status ' + cod)}${item.prazoPostagem && cod <= 2 ? ` - postar ate ${String(item.prazoPostagem).slice(0, 10)}` : ''}`;
+  // rastreio do objeto (entrega); se a API nao responder, fica so o status da pre-postagem
+  if (cod === 3 && r.codigoObjeto) {
+    const rastro = await rastrearObjeto(String(r.codigoObjeto)).catch(() => null);
+    if (rastro?.ultimoEvento) texto += ` - ${rastro.ultimoEvento}`;
+  }
   const novoStatus = cod === 5 ? 'cancelada' : cod === 4 ? 'expirada' : cod === 6 ? 'estornada' : r.status;
   await prisma.$executeRawUnsafe(
     `UPDATE "CorreiosPrePostagem" SET "statusCorreios"=$1, "statusEm"=now(), "status"=$2, "canceladoEm"=CASE WHEN $2 <> 'ativa' AND "canceladoEm" IS NULL THEN now() ELSE "canceladoEm" END WHERE "id"=$3`,
     texto, novoStatus, id,
   );
   return { statusCorreios: texto, status: novoStatus, codigoStatus: cod };
+}
+
+// ---- rastreio (SRO) e logistica reversa ----
+export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: boolean; ultimoEvento: string }> {
+  const cfg = await lerConfigCorreios();
+  const chaves = [cfg.chaveContrato, cfg.chavePrepostagem].filter(Boolean);
+  if (!chaves.length) throw new Error('Correios: salve a chave de acesso do contrato em Conf. Conexoes > Correios.');
+  let falha = '';
+  for (const chave of chaves) {
+    const r = await chamar(`${HOST_CORREIOS}/srorastro/v1/objetos/${encodeURIComponent(codigoObjeto)}?resultado=T`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
+    if (!r.ok) { falha = motivoCorreios(r); continue; }
+    const objeto = r.dados?.objetos?.[0];
+    const eventos: any[] = Array.isArray(objeto?.eventos) ? objeto.eventos : [];
+    const foiEntregue = (e: any) => (['BDE', 'BDI', 'BDR'].includes(txt(e.codigo)) && Number(e.tipo) === 1) || /entregue ao destinat/i.test(txt(e.descricao));
+    const ev = eventos.find(foiEntregue) || eventos[0]; // os eventos vem do mais novo para o mais antigo
+    const quando = txt(ev?.dtHrCriado).replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, '$3/$2/$1');
+    return { entregue: eventos.some(foiEntregue), ultimoEvento: ev ? `${txt(ev.descricao)}${quando ? ` em ${quando}` : ''}` : txt(objeto?.mensagem) || 'sem eventos de rastreio' };
+  }
+  throw new Error(`Nao consegui consultar o rastreio nos Correios (${falha}).`);
+}
+
+// etiqueta de ida usada como origem da reversa, com a reversa ativa (se houver)
+export async function etiquetaDeIda(id: number) {
+  await garantirTabelaPre();
+  const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "id","pedidoId","pedidoNum","codigoObjeto","status",COALESCE("tipo",'ida') AS tipo FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
+  if (!r) throw new Error('Etiqueta nao encontrada.');
+  if (r.tipo !== 'ida') throw new Error('A logistica reversa parte da etiqueta de ida.');
+  if (r.status === 'cancelada') throw new Error('Esta etiqueta foi cancelada.');
+  if (!r.codigoObjeto) throw new Error('Esta etiqueta nao tem codigo de objeto.');
+  const [rev] = await prisma.$queryRawUnsafe<any[]>(`SELECT "codigoObjeto" FROM "CorreiosPrePostagem" WHERE "idaId"=$1 AND "tipo"='reversa' AND "status"='ativa' LIMIT 1`, id);
+  if (rev) throw new Error(`Ja existe uma reversa ativa para este envio (objeto ${rev.codigoObjeto || '?'}). Reimprima ou cancele antes de gerar outra.`);
+  return r as { id: number; pedidoId: string; pedidoNum: string; codigoObjeto: string };
 }

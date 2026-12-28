@@ -7,7 +7,26 @@ type Linha = {
   id: number; pedidoId: string; pedidoNum: string | null; servico: string | null; preco: number | null; idPrePostagem: string;
   codigoObjeto: string | null; status: string; statusCorreios: string | null; statusEm: string | null; criadoEm: string;
   canceladoEm: string | null; cliente: string | null; cidade: string | null; uf: string | null;
+  tipo?: 'ida' | 'reversa'; idaId?: number | null; validade?: string | null;
 };
+
+type Reversa = {
+  id: number; pedidoNum: string; codigoIda: string; entrega: string; email: string; dias: string;
+  cliente: { nome: string; logradouro: string; numero: string; bairro: string; cidade: string; uf: string; cep: string };
+  itens: { sku: string; descricao: string; quantidade: number; marcado: boolean }[];
+  pacote: { pesoKg: string; alturaCm: string; larguraCm: string; comprimentoCm: string };
+};
+
+function baixarPdf(base64: string, nome: string) {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes as any], { type: 'application/pdf' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = nome.replace(/[^\w.-]+/g, '-');
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 
 const btn: any = { padding: '5px 10px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', color: 'var(--gray-800)', fontSize: 12, fontWeight: 600, cursor: 'pointer' };
 const dh = (v: string | null) => { if (!v) return '—'; const d = new Date(v); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }); };
@@ -38,6 +57,10 @@ export default function EtiquetasCorreios() {
   const [codigo, setCodigo] = useState('');
   const [cancelandoCodigo, setCancelandoCodigo] = useState(false);
   const [okCodigo, setOkCodigo] = useState('');
+  const [rev, setRev] = useState<Reversa | null>(null);
+  const [gerando, setGerando] = useState(false);
+  const [erroReversa, setErroReversa] = useState('');
+  const [avisoReversa, setAvisoReversa] = useState('');
 
   // cancelamento manual, inclusive de pre-postagem que nao aparece na lista
   async function cancelarCodigo() {
@@ -75,7 +98,7 @@ export default function EtiquetasCorreios() {
   }
 
   async function cancelar(l: Linha) {
-    if (!confirm(`Cancelar a pre-postagem ${l.servico || ''} (objeto ${l.codigoObjeto || ''}) do pedido #${l.pedidoNum || ''} nos Correios?\nO pedido volta ao fluxo normal (Melhor Envio / etiqueta manual).`)) return;
+    if (!confirm(`Cancelar a pre-postagem ${l.servico || ''} (objeto ${l.codigoObjeto || ''}) do pedido #${l.pedidoNum || ''} nos Correios?\n${l.tipo === 'reversa' ? 'O cliente nao podera mais postar com este codigo.' : 'O pedido volta ao fluxo normal (Melhor Envio / etiqueta manual).'}`)) return;
     setOcupado(l.id); setErro('');
     try { await post('cancelar-registro', { id: l.id }); troca(l.id, { status: 'cancelada', statusCorreios: 'Cancelado', canceladoEm: new Date().toISOString() }); }
     catch (e: any) { setErro(`Objeto ${l.codigoObjeto || l.idPrePostagem}: ${e?.message || e}`); }
@@ -86,17 +109,41 @@ export default function EtiquetasCorreios() {
     setOcupado(l.id); setErro('');
     try {
       const d = await post('reimprimir-registro', { id: l.id });
-      const bin = atob(String(d.pdfBase64 || ''));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([bytes as any], { type: 'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = url; a.download = `etiqueta-correios-${String(d.pedidoNum || l.id).replace(/[^\w.-]+/g, '-')}.pdf`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      baixarPdf(String(d.pdfBase64 || ''), `etiqueta-${l.tipo === 'reversa' ? 'reversa' : 'correios'}-${d.pedidoNum || l.id}.pdf`);
     } catch (e: any) { setErro(String(e?.message || e)); }
     finally { setOcupado(null); }
   }
+
+  async function abrirReversa(l: Linha) {
+    setOcupado(l.id); setErro(''); setAvisoReversa('');
+    try {
+      const d = await post('reversa/dados', { id: l.id });
+      setRev({
+        id: l.id, pedidoNum: d.pedidoNum, codigoIda: d.codigoIda, entrega: d.entrega, email: d.email || '', dias: String(d.dias), cliente: d.cliente,
+        itens: (d.itens || []).map((i: any) => ({ sku: i.sku, descricao: i.descricao, quantidade: i.quantidade, marcado: true })),
+        pacote: { pesoKg: String(d.pacote.pesoKg || ''), alturaCm: String(d.pacote.alturaCm || ''), larguraCm: String(d.pacote.larguraCm || ''), comprimentoCm: String(d.pacote.comprimentoCm || '') },
+      });
+      setErroReversa('');
+    } catch (e: any) { setErro(`Objeto ${l.codigoObjeto || l.idPrePostagem}: ${e?.message || e}`); }
+    finally { setOcupado(null); }
+  }
+
+  async function gerarReversa() {
+    if (!rev || !confirm(`Gerar a logistica reversa em PAC do pedido #${rev.pedidoNum}?`)) return;
+    setGerando(true); setErroReversa('');
+    try {
+      const d = await post('reversa/gerar', { id: rev.id, email: rev.email, dias: rev.dias, pacote: rev.pacote, itens: rev.itens.map((i, n) => (i.marcado ? n : -1)).filter((n) => n >= 0) });
+      if (d.pdfBase64) baixarPdf(d.pdfBase64, `etiqueta-reversa-${d.pedidoNum}.pdf`);
+      setAvisoReversa([`Reversa do pedido #${d.pedidoNum} gerada. Codigo: ${d.codigoObjeto}. Cliente pode postar ate ${d.validade}. Envie o codigo e o PDF ao cliente.`, ...(d.avisos || [])].join('\n'));
+      setRev(null);
+      await carregar();
+    } catch (e: any) { setErroReversa(String(e?.message || e)); await carregar(); }
+    finally { setGerando(false); }
+  }
+
+  const comReversa = new Set(itens.filter((l) => l.tipo === 'reversa' && l.status === 'ativa').map((l) => l.idaId));
+  const campo: any = { padding: '7px 9px', border: '1px solid var(--border)', borderRadius: 8, fontSize: 13, width: '100%', boxSizing: 'border-box' };
+  const rotulo: any = { fontSize: 11.5, color: 'var(--gray-500)', display: 'block', marginBottom: 3 };
 
   const termo = filtro.trim().toLowerCase();
   const lista = itens.filter((l) => (!soAtivas || l.status === 'ativa')
@@ -121,6 +168,39 @@ export default function EtiquetasCorreios() {
         {okCodigo ? <span style={{ fontSize: 12.5, color: '#15803d' }}>{okCodigo}</span> : null}
       </div>
       {erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap', background: '#fff7f7', border: '1px solid #fecaca', borderRadius: 8, padding: '8px 10px' }}>{erro}</div> : null}
+      {avisoReversa ? <div style={{ fontSize: 13, color: '#166534', whiteSpace: 'pre-wrap', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: '8px 10px' }}>{avisoReversa}</div> : null}
+      {rev ? (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }}>
+          <div style={{ background: 'var(--white)', borderRadius: 14, padding: 18, width: 'min(640px, 100%)', maxHeight: '92vh', overflowY: 'auto', display: 'grid', gap: 12 }}>
+            <div style={{ fontSize: 16, fontWeight: 700 }}>Logística Reversa (PAC) · pedido #{rev.pedidoNum}</div>
+            <div style={{ fontSize: 12.5, color: '#166534' }}>Ida {rev.codigoIda}: {rev.entrega}</div>
+            <div style={{ fontSize: 13 }}><strong>{rev.cliente.nome}</strong><div style={{ color: 'var(--gray-500)', fontSize: 12.5 }}>{rev.cliente.logradouro}, {rev.cliente.numero} · {rev.cliente.bairro} · {rev.cliente.cidade}/{rev.cliente.uf} · CEP {rev.cliente.cep}</div></div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 130px', gap: 8 }}>
+              <label><span style={rotulo}>E-mail do cliente (obrigatório)</span><input style={campo} value={rev.email} onChange={(e) => setRev({ ...rev, email: e.target.value })} /></label>
+              <label><span style={rotulo}>Dias para postar</span><input style={campo} value={rev.dias} onChange={(e) => setRev({ ...rev, dias: e.target.value })} /></label>
+            </div>
+            <div>
+              <span style={rotulo}>Itens que vão voltar</span>
+              {rev.itens.map((i, n) => (
+                <label key={n} style={{ display: 'flex', gap: 8, fontSize: 12.5, padding: '3px 0' }}>
+                  <input type="checkbox" checked={i.marcado} onChange={(e) => setRev({ ...rev, itens: rev.itens.map((x, m) => (m === n ? { ...x, marcado: e.target.checked } : x)) })} />
+                  <span>{i.quantidade}x {i.sku} · {i.descricao}</span>
+                </label>
+              ))}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+              {([['pesoKg', 'Peso (kg)'], ['alturaCm', 'Altura (cm)'], ['larguraCm', 'Largura (cm)'], ['comprimentoCm', 'Compr. (cm)']] as const).map(([k, nome]) => (
+                <label key={k}><span style={rotulo}>{nome}</span><input style={campo} value={rev.pacote[k]} onChange={(e) => setRev({ ...rev, pacote: { ...rev.pacote, [k]: e.target.value } })} /></label>
+              ))}
+            </div>
+            {erroReversa ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{erroReversa}</div> : null}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button type="button" style={btn} onClick={() => setRev(null)} disabled={gerando}>Fechar</button>
+              <button type="button" style={{ ...btn, background: '#1d4ed8', color: '#fff', borderColor: '#1d4ed8' }} onClick={gerarReversa} disabled={gerando}>{gerando ? 'Gerando... (pode levar 1 min)' : 'Gerar reversa'}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div style={{ border: '1px solid var(--border)', borderRadius: 12, background: 'var(--white)', overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
@@ -139,7 +219,7 @@ export default function EtiquetasCorreios() {
                 <tr key={l.id}>
                   <td style={{ ...td, fontWeight: 700 }}>#{l.pedidoNum || l.pedidoId}</td>
                   <td style={td}>{l.cliente || '—'}<div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>{[l.cidade, l.uf].filter(Boolean).join('/')}</div></td>
-                  <td style={td}>{l.servico || '—'}<div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>{moeda(l.preco)}</div></td>
+                  <td style={td}>{l.servico || '—'}{l.tipo === 'reversa' ? <span style={{ marginLeft: 6, background: '#eff6ff', color: '#1d4ed8', borderRadius: 999, padding: '1px 7px', fontSize: 11, fontWeight: 700 }}>Reversa</span> : null}{l.validade ? <div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>postar até {l.validade}</div> : null}<div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>{moeda(l.preco)}</div></td>
                   <td style={{ ...td, fontFamily: 'monospace' }}>{l.codigoObjeto || '—'}</td>
                   <td style={td}>{dh(l.criadoEm)}</td>
                   <td style={td}>
@@ -151,6 +231,7 @@ export default function EtiquetasCorreios() {
                     <div style={{ display: 'flex', gap: 6 }}>
                       <button type="button" style={btn} disabled={trabalhando} onClick={() => status(l)}>{trabalhando ? '...' : 'Consultar status'}</button>
                       <button type="button" style={btn} disabled={trabalhando} onClick={() => reimprimir(l)}>Reimprimir</button>
+                      {l.tipo !== 'reversa' && l.status !== 'cancelada' && !comReversa.has(l.id) ? <button type="button" style={{ ...btn, color: '#1d4ed8', borderColor: '#bfdbfe' }} disabled={trabalhando} onClick={() => abrirReversa(l)}>Logística Reversa</button> : null}
                       {l.status === 'ativa' ? <button type="button" style={{ ...btn, background: '#fef2f2', color: '#b91c1c', borderColor: '#fecaca' }} disabled={trabalhando} onClick={() => cancelar(l)}>Cancelar</button> : null}
                     </div>
                   </td>

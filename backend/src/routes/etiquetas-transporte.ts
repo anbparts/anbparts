@@ -10,7 +10,7 @@ import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-man
 import { dadosPostagemDoPedido, danfeSimplificadaPdf } from '../lib/etiqueta-manual';
 import { calcularFreteME } from '../lib/melhorenvio';
 import { etiquetaCorreios100x150 } from '../lib/correios-pdf';
-import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem, baixarRotuloPrePostagem, guardarPdfPrePostagem, cancelarPorCodigo } from '../lib/correios-api';
+import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem, baixarRotuloPrePostagem, guardarPdfPrePostagem, cancelarPorCodigo, rastrearObjeto, etiquetaDeIda } from '../lib/correios-api';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
@@ -367,9 +367,13 @@ etiquetasTransporteRouter.post('/correios/cancelar-codigo', async (req, res) => 
 etiquetasTransporteRouter.post('/correios/reimprimir-registro', async (req, res) => {
   try {
     const id = Number(req.body?.id) || 0;
-    const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "id","pedidoId","pedidoNum","codigoObjeto","idPrePostagem","status","pdfBase64" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
+    const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "id","pedidoId","pedidoNum","codigoObjeto","idPrePostagem","status","pdfBase64","tipo" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
     if (!r || (!r.pdfBase64 && r.status !== 'ativa')) return res.status(404).json({ ok: false, error: 'PDF desta etiqueta nao esta guardado.' });
-    res.json({ ok: true, pedidoNum: r.pedidoNum, codigoObjeto: r.codigoObjeto, pdfBase64: await etiquetaGuardada(String(r.pedidoId), r.pedidoNum, r, []) });
+    // a reversa e' impressa pelo cliente: sai no formato original dos Correios, sem DANFE
+    const pdfBase64 = r.tipo === 'reversa' && !r.pdfBase64
+      ? (await baixarRotuloPrePostagem(String(r.idPrePostagem))).toString('base64')
+      : await etiquetaGuardada(String(r.pedidoId), r.pedidoNum, r, []);
+    res.json({ ok: true, pedidoNum: r.pedidoNum, codigoObjeto: r.codigoObjeto, pdfBase64 });
   } catch (e: any) { res.status(500).json({ ok: false, error: String(e?.message || e) }); }
 });
 
@@ -450,4 +454,78 @@ etiquetasTransporteRouter.get('/magalu/diagnostico', async (req, res) => {
   } catch (e: any) {
     res.status(502).json({ ok: false, error: String(e?.message || e) });
   }
+});
+
+// ---- Logistica Reversa (PAC REVERSO do contrato): so para envio ja entregue ----
+const SERVICO_PAC_REVERSO = '03301';
+
+async function idaEntregue(id: number) {
+  const ida = await etiquetaDeIda(id);
+  const rastro = await rastrearObjeto(ida.codigoObjeto);
+  if (!rastro.entregue) throw new Error(`O objeto ${ida.codigoObjeto} ainda nao consta como entregue (${rastro.ultimoEvento}).`);
+  return { ida, entrega: rastro.ultimoEvento };
+}
+
+// POST /etiquetas-transporte/correios/reversa/dados { id } -> cliente, itens e pacote para conferir na tela
+etiquetasTransporteRouter.post('/correios/reversa/dados', async (req, res) => {
+  try {
+    const { ida, entrega } = await idaEntregue(Number(req.body?.id) || 0);
+    const [dados, itens] = await Promise.all([dadosPostagemDoPedido(String(ida.pedidoId), []), itensDoPedido(String(ida.pedidoId))]);
+    res.json({ ok: true, pedidoNum: ida.pedidoNum, codigoIda: ida.codigoObjeto, entrega, cliente: dados.destinatario, email: dados.email, itens, pacote: pacoteSugerido(itens), dias: 15 });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// POST /etiquetas-transporte/correios/reversa/gerar { id, email, itens: [posicoes], pacote, dias }
+etiquetasTransporteRouter.post('/correios/reversa/gerar', async (req, res) => {
+  try {
+    const email = tx(req.body?.email).toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Informe o e-mail do cliente (os Correios exigem na reversa).' });
+    const pacote = lerPacote(req.body?.pacote);
+    if (!pacoteValido(pacote)) return res.status(400).json({ ok: false, error: 'Preencha peso, altura, largura e comprimento (maiores que zero).' });
+    const dias = Math.floor(num(req.body?.dias));
+    if (dias < 1 || dias > 90) return res.status(400).json({ ok: false, error: 'Informe o prazo para postar, de 1 a 90 dias.' });
+    const { ida } = await idaEntregue(Number(req.body?.id) || 0);
+    const pedidoId = String(ida.pedidoId);
+    const [dados, todos, anb] = await Promise.all([dadosPostagemDoPedido(pedidoId, []), itensDoPedido(pedidoId), remetenteEmpresa()]);
+    if (anb.cep.length !== 8 || !anb.logradouro || !anb.cidade || !anb.uf) return res.status(400).json({ ok: false, error: 'Endereco da empresa incompleto no cadastro (Empresa > Dados Empresa > endereco completo).' });
+    const escolhidos = new Set<number>(Array.isArray(req.body?.itens) ? req.body.itens.map(Number) : []);
+    const itens = todos.filter((_, i) => escolhidos.has(i));
+    if (!itens.length) return res.status(400).json({ ok: false, error: 'Marque pelo menos um item que vai voltar.' });
+    const endereco = (e: { cep: string; logradouro: string; numero: string; complemento?: string; bairro: string; cidade: string; uf: string }) => ({
+      cep: dg(e.cep), logradouro: e.logradouro.slice(0, 50), numero: (e.numero || 'S/N').slice(0, 6), ...(e.complemento ? { complemento: e.complemento.slice(0, 30) } : {}), bairro: e.bairro.slice(0, 30), cidade: e.cidade.slice(0, 30), uf: e.uf,
+    });
+    const d = dados.destinatario;
+    const doc = dados.documento;
+    // data limite no horario de Brasilia, dd/MM/aaaa
+    const validade = new Date(Date.now() + dias * 86400000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric' });
+    const corpo: any = {
+      remetente: {
+        nome: d.nome.slice(0, 50), ...(doc.length === 11 || doc.length === 14 ? { cpfCnpj: doc } : {}), email: email.slice(0, 255),
+        ...(dados.telefone ? { dddCelular: dados.telefone.ddd, celular: dados.telefone.numero.slice(-9) } : {}), endereco: endereco(d),
+      },
+      destinatario: { nome: anb.nome.slice(0, 50), ...(anb.cnpj.length === 14 ? { cpfCnpj: anb.cnpj } : {}), endereco: endereco(anb) },
+      codigoServico: SERVICO_PAC_REVERSO,
+      logisticaReversa: 'S', dataValidadeLogReversa: validade, codigoObjetoIda: ida.codigoObjeto,
+      pesoInformado: String(Math.max(1, Math.round(pacote.pesoKg * 1000))),
+      codigoFormatoObjetoInformado: '2',
+      alturaInformada: String(Math.max(2, Math.ceil(pacote.alturaCm))), larguraInformada: String(Math.max(11, Math.ceil(pacote.larguraCm))), comprimentoInformado: String(Math.max(16, Math.ceil(pacote.comprimentoCm))),
+      itensDeclaracaoConteudo: itens.map((i) => ({
+        conteudo: (tx(i.descricao) || 'Peca para motocicleta').slice(0, 60).padEnd(2, ' '), quantidade: String(Math.max(1, Math.round(i.quantidade))), valor: Math.max(0.01, i.valor).toFixed(2),
+      })),
+      cienteObjetoNaoProibido: '1',
+      pedidoExternoOrigem: tx(dados.pedidoNum).slice(0, 25), canalExternoOrigem: 'SISTEMAANB',
+    };
+    const r = await criarPrePostagemComEtiqueta(corpo);
+    const avisos: string[] = [];
+    await salvarPrePostagem({ pedidoId, pedidoNum: ida.pedidoNum, servico: 'PAC', preco: null, idPrePostagem: r.id, codigoObjeto: r.codigoObjeto, pdf: r.pdf, tipo: 'reversa', idaId: ida.id, validade })
+      .catch((e: any) => avisos.push(`A reversa foi criada, mas nao consegui registrar no sistema (${e?.message || e}). Guarde o PDF e o codigo do objeto.`));
+    // mesma regra da ida: sem etiqueta, cancela para nao ficar solta no contrato
+    if (!r.pdf) {
+      const cancelou = await cancelarPorCodigo(r.id).then(() => true).catch(() => false);
+      const objeto = `objeto ${r.codigoObjeto || '?'}, pre-postagem ${r.id}`;
+      if (cancelou) return res.status(502).json({ ok: false, error: `Os Correios nao liberaram a etiqueta da reversa (${r.erroEtiqueta}). Ela foi cancelada automaticamente (${objeto}).` });
+      avisos.push(`Os Correios nao liberaram a etiqueta (${r.erroEtiqueta}) e nao consegui cancelar (${objeto}). Use Reimprimir em alguns minutos, ou cancele na lista.`);
+    }
+    res.json({ ok: true, pedidoNum: ida.pedidoNum, codigoObjeto: r.codigoObjeto, validade, pdfBase64: r.pdf ? r.pdf.toString('base64') : null, avisos });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
