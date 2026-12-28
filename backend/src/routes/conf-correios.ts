@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
+import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const confCorreiosRouter = Router();
 
@@ -87,18 +88,54 @@ confCorreiosRouter.post('/testar-chave', async (_req, res) => {
   }
 });
 
+const itens = (d: any): any[] => (Array.isArray(d) ? d : Array.isArray(d?.itens) ? d.itens : []);
+
+// Sem o login (usuario + codigo de acesso), tenta ler o contrato com as chaves de acesso ja salvas. So leitura.
+async function consultarPorChave(cfg: CorreiosCfg) {
+  const geral: any = await getConfiguracaoGeral();
+  const doUsuario = cfg.usuario.replace(/\D/g, '');
+  const cnpj = doUsuario.length === 14 ? doUsuario : txt(geral.empresaCnpj).replace(/\D/g, '');
+  if (cnpj.length !== 14) return { falhas: ['CNPJ da empresa nao encontrado nas configuracoes.'] };
+  if (!cfg.numeroContrato) return { falhas: ['Numero do contrato nao salvo.'] };
+
+  const falhas: string[] = [];
+  for (const [nome, chave] of [['Chave do contrato', cfg.chaveContrato], ['Chave do cartao de postagem', cfg.chavePrepostagem]]) {
+    if (!chave) { falhas.push(`${nome}: nao salva.`); continue; }
+    const ler = (caminho: string) => chamar(`${HOST}/meucontrato/v1/empresas/${cnpj}/contratos/${cfg.numeroContrato}${caminho}`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
+    const primeira = await ler('/servicos?page=0&size=100');
+    if (!primeira.ok) { falhas.push(`${nome}: ${motivo(primeira)}`); continue; }
+    const servicos = itens(primeira.dados);
+    for (let page = 1; page < 10 && itens(primeira.dados).length === 100; page++) {
+      const r = await ler(`/servicos?page=${page}&size=100`);
+      if (!r.ok) break;
+      servicos.push(...itens(r.dados));
+      if (itens(r.dados).length < 100) break;
+    }
+    const rcart = await ler('/cartoes?page=0&size=20');
+    const avisos = [`Contrato lido com a ${nome.toLowerCase()} (login com codigo de acesso nao usado).`];
+    if (!rcart.ok) avisos.push(`Cartoes: ${motivo(rcart)}`);
+    return { ok: true, cnpj, contratos: [{ nuContrato: cfg.numeroContrato, cartoes: itens(rcart.dados), servicos }], avisos, usuario: null, cartao: null };
+  }
+  return { falhas };
+}
+
 // POST /conf-correios/consultar — autentica e levanta contratos, cartoes de postagem e servicos. So leitura.
 confCorreiosRouter.post('/consultar', async (_req, res) => {
   try {
     const cfg = await lerConfig();
-    if (!cfg.usuario || !cfg.codigoAcesso) return res.status(400).json({ ok: false, error: 'Salve o usuario e o codigo de acesso antes de consultar.' });
+    const temLogin = !!(cfg.usuario && cfg.codigoAcesso);
     const basic = `Basic ${Buffer.from(`${cfg.usuario}:${cfg.codigoAcesso}`).toString('base64')}`;
     const autenticar = (caminho: string, corpo?: any) => chamar(`${HOST}/token/v1/autentica${caminho}`, {
       method: 'POST', headers: { Authorization: basic, Accept: 'application/json', 'Content-Type': 'application/json' }, body: corpo ? JSON.stringify(corpo) : undefined,
     });
 
-    const login = await autenticar('');
-    if (!login.ok || !login.dados?.token) return res.status(400).json({ ok: false, error: `Os Correios recusaram o usuario/codigo de acesso (${motivo(login)}).` });
+    const login = temLogin ? await autenticar('') : null;
+    if (!login?.ok || !login.dados?.token) {
+      const porChave: any = await consultarPorChave(cfg);
+      if (porChave.ok) return res.json(porChave);
+      const doLogin = login ? `Login com codigo de acesso: ${motivo(login)}` : 'Login com codigo de acesso: nao configurado';
+      return res.status(400).json({ ok: false, error: `Nao consegui ler o contrato. ${[doLogin, ...porChave.falhas].join(' | ')}` });
+    }
 
     const cnpj = txt(login.dados.cnpj) || cfg.usuario.replace(/\D/g, '');
     const avisos: string[] = [];
