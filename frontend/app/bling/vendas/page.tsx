@@ -939,7 +939,7 @@ export default function VendasBlingPage() {
       if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao gerar a etiqueta');
       // nao baixa/imprime na hora: a etiqueta fica guardada e sai junto das demais no Imp. Etiq. Transp / no popup apos o PDF, ou em Reimprimir
       setCotacao((c) => (c ? { ...c, fase: '', erro: '', dados: c.dados ? { ...c.dados, correiosAtiva: { servico, codigoObjeto: d.codigoObjeto, criadoEm: new Date().toISOString() } } : c.dados } : c));
-      alert(`Etiqueta ${servico} gerada e guardada (nao foi impressa). Ela sai junto das demais no Imp. Etiq. Transp, ou use Reimprimir. Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
+      alert(`${d.etiquetaPendente ? `Pre-postagem ${servico} criada, mas a etiqueta ainda nao saiu dos Correios.` : `Etiqueta ${servico} gerada e guardada (nao foi impressa). Ela sai junto das demais no Imp. Etiq. Transp, ou use Reimprimir.`} Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
     } catch (e: any) {
       setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
     }

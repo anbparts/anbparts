@@ -35,6 +35,23 @@ export default function EtiquetasCorreios() {
   const [ocupado, setOcupado] = useState<number | null>(null);
   const [filtro, setFiltro] = useState('');
   const [soAtivas, setSoAtivas] = useState(false);
+  const [codigo, setCodigo] = useState('');
+  const [cancelandoCodigo, setCancelandoCodigo] = useState(false);
+  const [okCodigo, setOkCodigo] = useState('');
+
+  // cancelamento manual, inclusive de pre-postagem que nao aparece na lista
+  async function cancelarCodigo() {
+    const c = codigo.trim();
+    if (!c || !confirm(`Cancelar nos Correios a pre-postagem ${c}?`)) return;
+    setCancelandoCodigo(true); setErro(''); setOkCodigo('');
+    try {
+      const d = await post('cancelar-codigo', { codigo: c });
+      setCodigo('');
+      setOkCodigo(`Pre-postagem ${d.codigo} cancelada nos Correios.`);
+      await carregar();
+    } catch (e: any) { setErro(String(e?.message || e)); }
+    finally { setCancelandoCodigo(false); }
+  }
 
   async function carregar() {
     setCarregando(true); setErro('');
@@ -96,6 +113,12 @@ export default function EtiquetasCorreios() {
         </label>
         <button type="button" style={btn} onClick={carregar} disabled={carregando}>{carregando ? 'Atualizando...' : 'Atualizar lista'}</button>
         <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>{lista.length} etiqueta(s). A pré-postagem não postada expira em 7 dias.</span>
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', background: 'var(--white)', border: '1px solid var(--border)', borderRadius: 10, padding: '10px 12px' }}>
+        <span style={{ fontSize: 12.5, color: 'var(--gray-600)' }}>Cancelar por código:</span>
+        <input value={codigo} onChange={(e) => setCodigo(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') cancelarCodigo(); }} placeholder="Código do objeto (AA123456789BR) ou ID (PR...)" style={{ padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 8, fontSize: 13, minWidth: 320 }} />
+        <button type="button" style={{ ...btn, color: '#b91c1c', borderColor: '#fecaca' }} onClick={cancelarCodigo} disabled={cancelandoCodigo || !codigo.trim()}>{cancelandoCodigo ? 'Cancelando...' : 'Solicitar cancelamento'}</button>
+        {okCodigo ? <span style={{ fontSize: 12.5, color: '#15803d' }}>{okCodigo}</span> : null}
       </div>
       {erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap', background: '#fff7f7', border: '1px solid #fecaca', borderRadius: 8, padding: '8px 10px' }}>{erro}</div> : null}
       <div style={{ border: '1px solid var(--border)', borderRadius: 12, background: 'var(--white)', overflowX: 'auto' }}>

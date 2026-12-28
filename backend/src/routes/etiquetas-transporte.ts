@@ -10,7 +10,7 @@ import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-man
 import { dadosPostagemDoPedido, danfeSimplificadaPdf } from '../lib/etiqueta-manual';
 import { calcularFreteME } from '../lib/melhorenvio';
 import { etiquetaCorreios100x150 } from '../lib/correios-pdf';
-import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem } from '../lib/correios-api';
+import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem, baixarRotuloPrePostagem, guardarPdfPrePostagem, cancelarPorCodigo } from '../lib/correios-api';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
@@ -66,7 +66,12 @@ etiquetasTransporteRouter.post('/pedidos', async (req, res, next) => {
       const num = r?.numero || id;
       if (!r) { ignorados.push({ pedidoNum: num, motivo: 'Pedido nao encontrado na base local (atualize a lista).' }); continue; }
       const guardada = await prePostagemAtiva(id, true).catch(() => null);
-      if (guardada?.pdfBase64) { jaCorreios.set(id, { pedidoNum: num, pdfBase64: String(guardada.pdfBase64) }); continue; }
+      // com pre-postagem ativa nunca cai em outra etiqueta: se a dos Correios ainda nao saiu, tenta buscar agora
+      if (guardada) {
+        try { jaCorreios.set(id, { pedidoNum: num, pdfBase64: await etiquetaGuardada(id, num, guardada, []) }); }
+        catch (e: any) { ignorados.push({ pedidoNum: num, motivo: String(e?.message || e) }); }
+        continue;
+      }
       if (!String(r.canal || '').trim() || /^manual$/i.test(String(r.canal).trim()) || ehNuvemshop(r.canal)) { manuais.push({ id, pedidoNum: num }); continue; }
       const shopee = ehShopee(r.canal);
       const ml = ehML(r.canal);
@@ -245,6 +250,29 @@ etiquetasTransporteRouter.post('/cotacao', async (req, res) => {
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
+// padrao da nossa impressora: etiqueta 100x150 + DANFE simplificada (se o recorte falhar, segue o PDF original dos Correios)
+async function formatarEtiquetaCorreios(pedidoId: string, pedidoNum: string, original: Buffer, avisos: string[]): Promise<Buffer> {
+  try {
+    const danfe = await danfeSimplificadaPdf(pedidoId, pedidoNum, avisos).catch((e: any) => { avisos.push(`DANFE simplificada nao gerada: ${e?.message || e}`); return null; });
+    if (!danfe) avisos.push('Sem DANFE simplificada nesta etiqueta (pedido sem nota autorizada lida). Sem nota, os Correios exigem a DC-e.');
+    return await etiquetaCorreios100x150(original, danfe);
+  } catch (e: any) {
+    avisos.push(`Nao consegui ajustar a etiqueta para 100x150 (${e?.message || e}); saiu o PDF original dos Correios.`);
+    return original;
+  }
+}
+
+// PDF guardado; se a pre-postagem foi criada sem etiqueta (ainda estava "Pendente"), busca nos Correios agora e guarda
+async function etiquetaGuardada(pedidoId: string, pedidoNum: string, reg: any, avisos: string[]): Promise<string> {
+  if (reg.pdfBase64) return String(reg.pdfBase64);
+  let original: Buffer;
+  try { original = await baixarRotuloPrePostagem(String(reg.idPrePostagem)); }
+  catch (e: any) { throw new Error(`Etiqueta Correios (objeto ${reg.codigoObjeto || '?'}) ainda nao liberada: ${e?.message || e}`); }
+  const pdf = await formatarEtiquetaCorreios(pedidoId, pedidoNum, original, avisos);
+  await guardarPdfPrePostagem(Number(reg.id), pdf);
+  return pdf.toString('base64');
+}
+
 // POST /etiquetas-transporte/correios/gerar { pedidoId, servico:'PAC'|'SEDEX', pacote } -> cria a pre-postagem (contrato ANB) e devolve a etiqueta em PDF
 etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
   try {
@@ -286,15 +314,17 @@ etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
       pedidoExternoOrigem: tx(dados.pedidoNum).slice(0, 25), canalExternoOrigem: 'SISTEMAANB',
     };
     const r = await criarPrePostagemComEtiqueta(corpo);
-    // padrao da nossa impressora: etiqueta 100x150 + DANFE simplificada (se o recorte falhar, segue o PDF original dos Correios)
-    let pdfFinal: Buffer = r.pdf;
-    try {
-      const danfe = await danfeSimplificadaPdf(pedidoId, dados.pedidoNum, avisos).catch((e: any) => { avisos.push(`DANFE simplificada nao gerada: ${e?.message || e}`); return null; });
-      if (!danfe) avisos.push('Sem DANFE simplificada nesta etiqueta (pedido sem nota autorizada lida). Sem nota, os Correios exigem a DC-e.');
-      pdfFinal = await etiquetaCorreios100x150(r.pdf, danfe);
-    } catch (e: any) { avisos.push(`Nao consegui ajustar a etiqueta para 100x150 (${e?.message || e}); saiu o PDF original dos Correios.`); }
+    const pdfFinal = r.pdf ? await formatarEtiquetaCorreios(pedidoId, dados.pedidoNum, r.pdf, avisos) : null;
+    if (!pdfFinal) avisos.push(`Os Correios ainda nao liberaram a etiqueta (${r.erroEtiqueta}). A pre-postagem ficou registrada: NAO gere outra, use Reimprimir em alguns minutos.`);
     await salvarPrePostagem({ pedidoId, pedidoNum: dados.pedidoNum, servico: rotulo, preco: opcao.preco, idPrePostagem: r.id, codigoObjeto: r.codigoObjeto, pdf: pdfFinal }).catch((e: any) => avisos.push(`A etiqueta foi gerada, mas nao consegui registrar no sistema (${e?.message || e}). Guarde o PDF e o codigo do objeto.`));
-    res.json({ ok: true, pedidoNum: dados.pedidoNum, servico: rotulo, codigoObjeto: r.codigoObjeto, idPrePostagem: r.id, pdfBase64: pdfFinal.toString('base64'), avisos, preco: opcao.preco });
+    // sem etiqueta: cancela a pre-postagem para nao ficar solta no contrato (o registro fica no historico como cancelada)
+    if (!pdfFinal) {
+      const cancelou = await cancelarPrePostagem(pedidoId).catch(() => cancelarPorCodigo(r.id)).then(() => true).catch(() => false);
+      const objeto = `objeto ${r.codigoObjeto || '?'}, pre-postagem ${r.id}`;
+      if (cancelou) return res.status(502).json({ ok: false, error: `Os Correios nao liberaram a etiqueta (${r.erroEtiqueta}). A pre-postagem foi cancelada automaticamente (${objeto}). Pode tentar gerar de novo.` });
+      avisos.push(`Tambem nao consegui cancelar automaticamente (${objeto}). Use Reimprimir em alguns minutos, ou cancele na aba Etiquetas Correios.`);
+    }
+    res.json({ ok: true, pedidoNum: dados.pedidoNum, servico: rotulo, codigoObjeto: r.codigoObjeto, idPrePostagem: r.id, pdfBase64: pdfFinal ? pdfFinal.toString('base64') : null, etiquetaPendente: !pdfFinal, avisos, preco: opcao.preco });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
@@ -303,8 +333,8 @@ etiquetasTransporteRouter.post('/correios/reimprimir', async (req, res) => {
   try {
     const pedidoId = String(Number(req.body?.pedidoId) || '');
     const ativa = pedidoId ? await prePostagemAtiva(pedidoId, true) : null;
-    if (!ativa?.pdfBase64) return res.status(404).json({ ok: false, error: 'Este pedido nao tem etiqueta Correios guardada.' });
-    res.json({ ok: true, pedidoNum: ativa.pedidoNum, codigoObjeto: ativa.codigoObjeto, pdfBase64: ativa.pdfBase64 });
+    if (!ativa) return res.status(404).json({ ok: false, error: 'Este pedido nao tem etiqueta Correios guardada.' });
+    res.json({ ok: true, pedidoNum: ativa.pedidoNum, codigoObjeto: ativa.codigoObjeto, pdfBase64: await etiquetaGuardada(pedidoId, ativa.pedidoNum, ativa, []) });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 
@@ -330,12 +360,16 @@ etiquetasTransporteRouter.post('/correios/cancelar-registro', async (req, res) =
   try { res.json({ ok: true, ...(await cancelarPrePostagemPorId(Number(req.body?.id) || 0)) }); }
   catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
+etiquetasTransporteRouter.post('/correios/cancelar-codigo', async (req, res) => {
+  try { res.json({ ok: true, ...(await cancelarPorCodigo(String(req.body?.codigo || ''))) }); }
+  catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
 etiquetasTransporteRouter.post('/correios/reimprimir-registro', async (req, res) => {
   try {
     const id = Number(req.body?.id) || 0;
-    const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "pedidoNum","codigoObjeto","pdfBase64" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
-    if (!r?.pdfBase64) return res.status(404).json({ ok: false, error: 'PDF desta etiqueta nao esta guardado.' });
-    res.json({ ok: true, pedidoNum: r.pedidoNum, codigoObjeto: r.codigoObjeto, pdfBase64: r.pdfBase64 });
+    const [r] = await prisma.$queryRawUnsafe<any[]>(`SELECT "id","pedidoId","pedidoNum","codigoObjeto","idPrePostagem","status","pdfBase64" FROM "CorreiosPrePostagem" WHERE "id"=$1`, id);
+    if (!r || (!r.pdfBase64 && r.status !== 'ativa')) return res.status(404).json({ ok: false, error: 'PDF desta etiqueta nao esta guardado.' });
+    res.json({ ok: true, pedidoNum: r.pedidoNum, codigoObjeto: r.codigoObjeto, pdfBase64: await etiquetaGuardada(String(r.pedidoId), r.pedidoNum, r, []) });
   } catch (e: any) { res.status(500).json({ ok: false, error: String(e?.message || e) }); }
 });
 

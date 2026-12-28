@@ -124,7 +124,44 @@ const achaPdf = (v: any, n = 0): Buffer | null => {
   return null;
 };
 
-export async function criarPrePostagemComEtiqueta(corpo: any): Promise<{ id: string; codigoObjeto: string; pdf: Buffer }> {
+// Os Correios validam a pre-postagem de forma assincrona: enquanto ela esta "Pendente" o rotulo e' recusado (PPN-288).
+// Por isso o pedido do rotulo e' refeito algumas vezes, com intervalo, ate um limite de tempo.
+export async function baixarRotuloPrePostagem(id: string): Promise<Buffer> {
+  const cfg = await lerConfigCorreios();
+  if (!cfg.chavePrepostagem) throw new Error('Correios: salve a chave de acesso do cartao de postagem em Conf. Conexoes > Correios.');
+  const cab = { Authorization: `Bearer ${cfg.chavePrepostagem}`, Accept: 'application/json', 'Content-Type': 'application/json' };
+  const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const limite = Date.now() + 60000;
+  let ultimo = '';
+  await esperar(2000);
+  while (Date.now() < limite) {
+    const ped = await chamar(`${HOST_CORREIOS}/prepostagem/v1/prepostagens/rotulo/assincrono/pdf`, {
+      method: 'POST', headers: cab, body: JSON.stringify({ idsPrePostagem: [id], numeroCartaoPostagem: cfg.cartaoPostagem || undefined, tipoRotulo: 'P', formatoRotulo: 'ET', imprimeRemetente: 'S' }),
+    });
+    const recibo = ped.ok ? txt(ped.dados?.idRecibo || ped.dados?.recibo || ped.dados?.id) : '';
+    if (!recibo) {
+      ultimo = motivoCorreios(ped);
+      if (!/PPN-288|pendente/i.test(ultimo)) break;
+      await esperar(5000);
+      continue;
+    }
+    for (let i = 0; i < 6 && Date.now() < limite; i += 1) {
+      await esperar(i === 0 ? 1500 : 2500);
+      const dl = await chamar(`${HOST_CORREIOS}/prepostagem/v1/prepostagens/rotulo/download/assincrono/${encodeURIComponent(recibo)}`, { headers: { ...cab, Accept: 'application/json, application/pdf' } });
+      if (dl.buffer.subarray(0, 4).toString('latin1') === '%PDF') return dl.buffer;
+      const pdf = achaPdf(dl.dados);
+      if (dl.ok && pdf) return pdf;
+      ultimo = motivoCorreios(dl) + (dl.ok ? ` ${JSON.stringify(dl.dados).slice(0, 200)}` : '');
+      if (/PPN-288|status igual a Pendente/i.test(ultimo)) break; // recibo perdido: pede um novo
+    }
+    await esperar(4000);
+  }
+  throw new Error(ultimo || 'os Correios nao devolveram a etiqueta a tempo');
+}
+
+// Depois que a pre-postagem existe nos Correios, falha na etiqueta NAO derruba a operacao: quem chama registra
+// a pre-postagem (para nao ficar solta no contrato nem ser criada de novo) e a etiqueta e' buscada depois.
+export async function criarPrePostagemComEtiqueta(corpo: any): Promise<{ id: string; codigoObjeto: string; pdf: Buffer | null; erroEtiqueta: string }> {
   const cfg = await lerConfigCorreios();
   if (!cfg.chavePrepostagem) throw new Error('Correios: salve a chave de acesso do cartao de postagem em Conf. Conexoes > Correios.');
   const cab = { Authorization: `Bearer ${cfg.chavePrepostagem}`, Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -132,22 +169,13 @@ export async function criarPrePostagemComEtiqueta(corpo: any): Promise<{ id: str
   if (!criada.ok || !criada.dados?.id) throw new Error(`Correios nao criaram a pre-postagem (${motivoCorreios(criada)}).`);
   const id = String(criada.dados.id);
   const codigoObjeto = txt(criada.dados.codigoObjeto);
-  const ped = await chamar(`${HOST_CORREIOS}/prepostagem/v1/prepostagens/rotulo/assincrono/pdf`, {
-    method: 'POST', headers: cab, body: JSON.stringify({ idsPrePostagem: [id], numeroCartaoPostagem: cfg.cartaoPostagem || undefined, tipoRotulo: 'P', formatoRotulo: 'ET', imprimeRemetente: 'S' }),
-  });
-  if (!ped.ok) throw new Error(`Pre-postagem ${id} criada (objeto ${codigoObjeto || '?'}), mas o pedido da etiqueta falhou (${motivoCorreios(ped)}).`);
-  const recibo = txt(ped.dados?.idRecibo || ped.dados?.recibo || ped.dados?.id);
-  if (!recibo) throw new Error(`Pre-postagem ${id} criada, mas os Correios nao devolveram o recibo da etiqueta: ${JSON.stringify(ped.dados).slice(0, 300)}`);
-  let ultimo = '';
-  for (let i = 0; i < 10; i += 1) {
-    await new Promise((r) => setTimeout(r, i === 0 ? 1500 : 2500));
-    const dl = await chamar(`${HOST_CORREIOS}/prepostagem/v1/prepostagens/rotulo/download/assincrono/${encodeURIComponent(recibo)}`, { headers: { ...cab, Accept: 'application/json, application/pdf' } });
-    if (dl.buffer.subarray(0, 4).toString('latin1') === '%PDF') return { id, codigoObjeto, pdf: dl.buffer };
-    const pdf = achaPdf(dl.dados);
-    if (dl.ok && pdf) return { id, codigoObjeto, pdf };
-    ultimo = motivoCorreios(dl) + (dl.ok ? ` ${JSON.stringify(dl.dados).slice(0, 200)}` : '');
-  }
-  throw new Error(`Pre-postagem ${id} criada (objeto ${codigoObjeto || '?'}), mas a etiqueta nao ficou pronta: ${ultimo}`);
+  try { return { id, codigoObjeto, pdf: await baixarRotuloPrePostagem(id), erroEtiqueta: '' }; }
+  catch (e: any) { return { id, codigoObjeto, pdf: null, erroEtiqueta: String(e?.message || e) }; }
+}
+
+export async function guardarPdfPrePostagem(registroId: number, pdf: Buffer) {
+  await garantirTabelaPre();
+  await prisma.$executeRawUnsafe(`UPDATE "CorreiosPrePostagem" SET "pdfBase64"=$1 WHERE "id"=$2`, pdf.toString('base64'), registroId);
 }
 
 // ---- registro das pre-postagens geradas pelo sistema (reimpressao e cancelamento) ----
@@ -166,11 +194,11 @@ function garantirTabelaPre() {
   return tabelaPre;
 }
 
-export async function salvarPrePostagem(p: { pedidoId: string; pedidoNum: string; servico: string; preco: number | null; idPrePostagem: string; codigoObjeto: string; pdf: Buffer }) {
+export async function salvarPrePostagem(p: { pedidoId: string; pedidoNum: string; servico: string; preco: number | null; idPrePostagem: string; codigoObjeto: string; pdf: Buffer | null }) {
   await garantirTabelaPre();
   await prisma.$executeRawUnsafe(
     `INSERT INTO "CorreiosPrePostagem" ("pedidoId","pedidoNum","servico","preco","idPrePostagem","codigoObjeto","pdfBase64") VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    p.pedidoId, p.pedidoNum, p.servico, p.preco, p.idPrePostagem, p.codigoObjeto, p.pdf.toString('base64'),
+    p.pedidoId, p.pedidoNum, p.servico, p.preco, p.idPrePostagem, p.codigoObjeto, p.pdf ? p.pdf.toString('base64') : null,
   );
 }
 
@@ -209,6 +237,26 @@ async function cancelarRegistro(ativa: { id: number; idPrePostagem: string; codi
   if (!r.ok && !jaFora) throw new Error(`Os Correios nao cancelaram a pre-postagem (${motivoCorreios(r)}). Se o objeto ja foi postado, nao da mais para cancelar.`);
   await prisma.$executeRawUnsafe(`UPDATE "CorreiosPrePostagem" SET "status"='cancelada', "canceladoEm"=now() WHERE "id"=$1`, ativa.id);
   return { codigoObjeto: ativa.codigoObjeto, jaCancelada: !r.ok };
+}
+
+// cancelamento pelo codigo informado: codigo do objeto (AA123456789BR) ou id da pre-postagem (PR...).
+// Serve tambem para pre-postagens que nao ficaram registradas no sistema.
+export async function cancelarPorCodigo(codigoInformado: string) {
+  const bruto = txt(codigoInformado).replace(/\s+/g, '');
+  const ehObjeto = /^[A-Za-z]{2}\d{9}[A-Za-z]{2}$/.test(bruto);
+  const codigo = ehObjeto ? bruto.toUpperCase() : bruto;
+  if (!ehObjeto && !/^PR[A-Za-z0-9_-]{8,}$/.test(codigo)) throw new Error('Informe o codigo do objeto (ex.: AA123456789BR) ou o ID da pre-postagem (comeca com PR).');
+  const cfg = await lerConfigCorreios();
+  if (!cfg.chavePrepostagem) throw new Error('Correios: salve a chave de acesso do cartao de postagem em Conf. Conexoes > Correios.');
+  const rota = ehObjeto ? `objeto/${encodeURIComponent(codigo)}` : encodeURIComponent(codigo);
+  const r = await chamar(`${HOST_CORREIOS}/prepostagem/v1/prepostagens/${rota}`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${cfg.chavePrepostagem}`, Accept: 'application/json' },
+  });
+  if (!r.ok) throw new Error(`Os Correios nao cancelaram ${codigo} (${motivoCorreios(r)}).`);
+  await garantirTabelaPre();
+  const registros = await prisma.$executeRawUnsafe(
+    `UPDATE "CorreiosPrePostagem" SET "status"='cancelada', "canceladoEm"=now() WHERE ("codigoObjeto"=$1 OR "idPrePostagem"=$1) AND "status"='ativa'`, codigo);
+  return { codigo, registrosAtualizados: Number(registros) || 0 };
 }
 
 // ---- aba Etiquetas Correios: lista e status ----
