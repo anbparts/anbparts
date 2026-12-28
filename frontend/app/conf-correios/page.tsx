@@ -31,6 +31,7 @@ export default function ConfCorreiosPage() {
   const [msg, setMsg] = useState('');
   const [erro, setErro] = useState('');
   const [consulta, setConsulta] = useState<any>(null);
+  const [faturas, setFaturas] = useState<any>(null);
 
   const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setChave(''); setChaveSalva(!!d.chaveConfigurada); setChaveContrato(''); setChaveContratoSalva(!!d.chaveContratoConfigurada); setCodPac(d.codigoPac || ''); setCodSedex(d.codigoSedex || ''); setDrContrato(d.drContrato || ''); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
 
@@ -46,6 +47,13 @@ export default function ConfCorreiosPage() {
   async function consultar() {
     setOcupado('consultar'); setErro(''); setMsg(''); setConsulta(null);
     try { setConsulta(await api.confCorreios.consultar()); }
+    catch (e: any) { setErro(e.message); }
+    setOcupado('');
+  }
+
+  async function consultarFaturas() {
+    setOcupado('faturas'); setErro(''); setMsg(''); setFaturas(null);
+    try { setFaturas(await api.confCorreios.faturas()); }
     catch (e: any) { setErro(e.message); }
     setOcupado('');
   }
@@ -108,6 +116,7 @@ export default function ConfCorreiosPage() {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" style={principal} onClick={salvar} disabled={!!ocupado}>{ocupado === 'salvar' ? 'Salvando...' : 'Salvar'}</button>
           <button type="button" style={botao} onClick={consultar} disabled={!!ocupado || !configurado}>{ocupado === 'consultar' ? 'Consultando...' : 'Consultar contrato'}</button>
+          <button type="button" style={botao} onClick={consultarFaturas} disabled={!!ocupado || !contrato}>{ocupado === 'faturas' ? 'Consultando...' : 'Consultar faturas'}</button>
           <button type="button" style={botao} onClick={testar} disabled={!!ocupado || !chaveSalva}>{ocupado === 'testar' ? 'Testando...' : 'Testar chave'}</button>
           {msg ? <span style={{ fontSize: 12.5, color: '#15803d' }}>{msg}</span> : null}
         </div>
@@ -118,6 +127,15 @@ export default function ConfCorreiosPage() {
           </div>
         ) : null}
       </div>
+
+      {faturas ? (
+        <div style={caixa}>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>Faturas nos Correios</div>
+          <div style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Lido com a {faturas.lidoCom}.</div>
+          <button type="button" style={{ ...botao, fontSize: 12, justifySelf: 'start' }} onClick={() => { navigator.clipboard.writeText(JSON.stringify(faturas, null, 2)).then(() => setMsg('Copiado.')).catch(() => null); }}>Copiar</button>
+          <pre style={{ fontSize: 11, overflow: 'auto', maxHeight: 360, background: 'var(--gray-50, #f8fafc)', padding: 10, borderRadius: 8 }}>{JSON.stringify(faturas.resposta, null, 2)}</pre>
+        </div>
+      ) : null}
 
       {consulta ? (
         <div style={caixa}>

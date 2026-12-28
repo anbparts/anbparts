@@ -119,6 +119,28 @@ async function consultarPorChave(cfg: CorreiosCfg) {
   return { falhas };
 }
 
+// POST /conf-correios/faturas — so leitura: faturas dos ultimos 120 dias ate 60 dias a frente, como os Correios devolvem.
+confCorreiosRouter.post('/faturas', async (_req, res) => {
+  try {
+    const cfg = await lerConfig();
+    if (!cfg.numeroContrato) return res.status(400).json({ ok: false, error: 'Salve o numero do contrato antes.' });
+    const chaves = [['chave do contrato', cfg.chaveContrato], ['chave do cartao de postagem', cfg.chavePrepostagem]].filter((c) => c[1]);
+    if (!chaves.length) return res.status(400).json({ ok: false, error: 'Salve a chave de acesso do contrato antes.' });
+    const dia = (deslocamento: number) => new Date(Date.now() + deslocamento * 86400000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }).replace(/\//g, '-');
+    const dr = cfg.drContrato || '74';
+    const consulta = `contrato=${cfg.numeroContrato}&dr=${dr}&dataInicial=${dia(-120)}&dataFinal=${dia(60)}`;
+    const falhas: string[] = [];
+    for (const [nome, chave] of chaves) {
+      const r = await chamar(`${HOST}/faturas/v1/faturas?${consulta}`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
+      if (r.ok) return res.json({ ok: true, lidoCom: nome, consulta, resposta: r.dados });
+      falhas.push(`${nome}: ${motivo(r)}`);
+    }
+    res.status(400).json({ ok: false, error: `Nao consegui ler as faturas (${consulta}). ${falhas.join(' | ')}` });
+  } catch (e: any) {
+    res.status(400).json({ ok: false, error: `Nao consegui falar com os Correios: ${e?.message || e}` });
+  }
+});
+
 // POST /conf-correios/consultar — autentica e levanta contratos, cartoes de postagem e servicos. So leitura.
 confCorreiosRouter.post('/consultar', async (_req, res) => {
   try {
