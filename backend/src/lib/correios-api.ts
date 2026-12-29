@@ -309,7 +309,7 @@ export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: 
   const falhas: string[] = [];
   for (const [nome, chave] of chaves) {
     if (!chave) { falhas.push(`chave de ${nome}: nao salva`); continue; }
-    const r = await chamar(`${HOST_CORREIOS}/srorastro/v1/objetos/${encodeURIComponent(codigoObjeto)}?resultado=T`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
+    const r = await chamar(`${HOST_CORREIOS}/srorastro/v1/objetos/${encodeURIComponent(codigoObjeto)}?resultado=T`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json', 'Accept-Language': 'pt-BR' } });
     if (!r.ok) { falhas.push(`chave de ${nome}: ${motivoCorreios(r)}`); continue; }
     const objeto = r.dados?.objetos?.[0];
     const eventos: any[] = Array.isArray(objeto?.eventos) ? objeto.eventos : [];
