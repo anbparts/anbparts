@@ -34,6 +34,7 @@ export default function ConfCorreiosPage() {
   const [erro, setErro] = useState('');
   const [consulta, setConsulta] = useState<any>(null);
   const [faturas, setFaturas] = useState<any>(null);
+  const [previa, setPrevia] = useState<any>(null);
 
   const aplicar = (d: any) => { setUsuario(d.usuario || ''); setCartao(d.cartaoPostagem || ''); setContrato(d.numeroContrato || ''); setCodAdm(d.codigoAdministrativo || ''); setChave(''); setChaveSalva(!!d.chaveConfigurada); setChaveContrato(''); setChaveContratoSalva(!!d.chaveContratoConfigurada); setChaveServicos(''); setChaveServicosSalva(!!d.chaveServicosConfigurada); setCodPac(d.codigoPac || ''); setCodSedex(d.codigoSedex || ''); setDrContrato(d.drContrato || ''); setConfigurado(!!d.codigoConfigurado); setCodigo(''); };
 
@@ -58,6 +59,23 @@ export default function ConfCorreiosPage() {
     try { setFaturas(await api.confCorreios.faturas()); }
     catch (e: any) { setErro(e.message); }
     setOcupado('');
+  }
+
+  async function consultarPrevia() {
+    setOcupado('previa'); setErro(''); setMsg(''); setPrevia(null);
+    try { setPrevia(await api.confCorreios.previa()); }
+    catch (e: any) { setErro(e.message); }
+    setOcupado('');
+  }
+
+  function baixarPrevia() {
+    const bytes = Uint8Array.from(atob(previa.arquivoBase64), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes]));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = previa.nomeArquivo || 'previa-correios';
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function testar() {
@@ -123,6 +141,7 @@ export default function ConfCorreiosPage() {
           <button type="button" style={principal} onClick={salvar} disabled={!!ocupado}>{ocupado === 'salvar' ? 'Salvando...' : 'Salvar'}</button>
           <button type="button" style={botao} onClick={consultar} disabled={!!ocupado || !configurado}>{ocupado === 'consultar' ? 'Consultando...' : 'Consultar contrato'}</button>
           <button type="button" style={botao} onClick={consultarFaturas} disabled={!!ocupado || !contrato}>{ocupado === 'faturas' ? 'Consultando...' : 'Consultar faturas'}</button>
+          <button type="button" style={botao} onClick={consultarPrevia} disabled={!!ocupado || !contrato}>{ocupado === 'previa' ? 'Gerando... (até 1 min)' : 'Consultar prévia'}</button>
           <button type="button" style={botao} onClick={testar} disabled={!!ocupado || !chaveSalva}>{ocupado === 'testar' ? 'Testando...' : 'Testar chave'}</button>
           {msg ? <span style={{ fontSize: 12.5, color: '#15803d' }}>{msg}</span> : null}
         </div>
@@ -133,6 +152,18 @@ export default function ConfCorreiosPage() {
           </div>
         ) : null}
       </div>
+
+      {previa ? (
+        <div style={caixa}>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>Prévia da fatura</div>
+          <div style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Lido com a {previa.lidoCom}. {previa.nomeArquivo || ''} · {previa.tipoArquivo || ''} · {previa.tamanho} bytes</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" style={{ ...botao, fontSize: 12 }} onClick={baixarPrevia}>Baixar arquivo</button>
+            <button type="button" style={{ ...botao, fontSize: 12 }} onClick={() => { navigator.clipboard.writeText(previa.inicio).then(() => setMsg('Copiado.')).catch(() => null); }}>Copiar texto</button>
+          </div>
+          <pre style={{ fontSize: 11, overflow: 'auto', maxHeight: 360, background: 'var(--gray-50, #f8fafc)', padding: 10, borderRadius: 8 }}>{previa.inicio}</pre>
+        </div>
+      ) : null}
 
       {faturas ? (
         <div style={caixa}>

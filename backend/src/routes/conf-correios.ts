@@ -142,6 +142,50 @@ confCorreiosRouter.post('/faturas', async (_req, res) => {
   }
 });
 
+// POST /conf-correios/previa — pede a previa do extrato sintetico (fatura em aberto) e devolve o arquivo como os Correios geram.
+confCorreiosRouter.post('/previa', async (_req, res) => {
+  try {
+    const cfg = await lerConfig();
+    if (!cfg.numeroContrato) return res.status(400).json({ ok: false, error: 'Salve o numero do contrato antes.' });
+    const chaves = [['chave de faturas e rastreio', cfg.chaveServicos], ['chave do contrato', cfg.chaveContrato]].filter((c) => c[1]);
+    if (!chaves.length) return res.status(400).json({ ok: false, error: 'Salve a chave de faturas e rastreio antes.' });
+    const consulta = `tipoPrevia=SINTETICO&contrato=${cfg.numeroContrato}&dr=${cfg.drContrato || '74'}`;
+    const falhas: string[] = [];
+    for (const [nome, chave] of chaves) {
+      const headers = { Authorization: `Bearer ${chave}`, Accept: 'application/json' };
+      const pedido = await chamar(`${HOST}/faturas/v1/previas?${consulta}`, { method: 'POST', headers });
+      if (!pedido.ok || !pedido.dados?.id) { falhas.push(`${nome}: ${motivo(pedido)}`); continue; }
+
+      const url = `${HOST}/faturas/v1/processamentos/${encodeURIComponent(pedido.dados.id)}`;
+      let situacao: any = pedido.dados;
+      for (let i = 0; i < 20 && !['SUCESSO', 'ERRO', 'EXCLUIDO'].includes(situacao?.status); i++) {
+        await new Promise((ok) => setTimeout(ok, 3000));
+        const r = await chamar(url, { headers });
+        if (r.ok) situacao = r.dados;
+      }
+      if (situacao?.status !== 'SUCESSO') {
+        return res.status(400).json({ ok: false, error: `Os Correios nao entregaram a previa. Status: ${situacao?.status || 'sem status'}. ${txt(situacao?.erro)}` });
+      }
+
+      const r = await fetch(`${url}/file`, { headers: { Authorization: `Bearer ${chave}`, Accept: '*/*' }, signal: AbortSignal.timeout(25000) });
+      const bytes = Buffer.from(await r.arrayBuffer());
+      if (!r.ok) return res.status(400).json({ ok: false, error: `Nao consegui baixar a previa (HTTP ${r.status}) ${bytes.toString('utf8').slice(0, 300)}` });
+      return res.json({
+        ok: true,
+        lidoCom: nome,
+        nomeArquivo: situacao.nomeArquivo || null,
+        tipoArquivo: situacao.tiporquivo || r.headers.get('content-type'),
+        tamanho: bytes.length,
+        inicio: bytes.subarray(0, 6000).toString('utf8'),
+        arquivoBase64: bytes.toString('base64'),
+      });
+    }
+    res.status(400).json({ ok: false, error: `Nao consegui pedir a previa (${consulta}). ${falhas.join(' | ')}` });
+  } catch (e: any) {
+    res.status(400).json({ ok: false, error: `Nao consegui falar com os Correios: ${e?.message || e}` });
+  }
+});
+
 // POST /conf-correios/consultar — autentica e levanta contratos, cartoes de postagem e servicos. So leitura.
 confCorreiosRouter.post('/consultar', async (_req, res) => {
   try {
