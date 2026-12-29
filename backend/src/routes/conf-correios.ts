@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 import { lerConfigFaturaCorreios, rodarFaturaCorreios, salvarConfigFaturaCorreios } from '../lib/correios-fatura';
+import { lerConfigEntregas, salvarConfigEntregas, verificarEntregasCorreios } from '../lib/correios-entregas';
 
 export const confCorreiosRouter = Router();
 
@@ -152,6 +153,18 @@ confCorreiosRouter.post('/fatura-despesa', async (req, res, next) => {
 });
 confCorreiosRouter.post('/fatura-despesa/rodar', async (_req, res) => {
   try { res.json({ ok: true, resultado: await rodarFaturaCorreios() }); }
+  catch (e: any) { res.status(400).json({ ok: false, error: e?.message || String(e) }); }
+});
+
+// Aviso de entrega: configuracao e verificacao manual das etiquetas em aberto
+confCorreiosRouter.get('/entregas', async (_req, res, next) => {
+  try { res.json(await lerConfigEntregas()); } catch (e) { next(e); }
+});
+confCorreiosRouter.post('/entregas', async (req, res, next) => {
+  try { res.json(await salvarConfigEntregas(req.body)); } catch (e) { next(e); }
+});
+confCorreiosRouter.post('/entregas/rodar', async (_req, res) => {
+  try { res.json({ ok: true, resultado: await verificarEntregasCorreios() }); }
   catch (e: any) { res.status(400).json({ ok: false, error: e?.message || String(e) }); }
 });
 

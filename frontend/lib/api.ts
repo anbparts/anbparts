@@ -228,6 +228,9 @@ export const api = {
     faturaDespesa: () => req<any>('/conf-correios/fatura-despesa'),
     salvarFaturaDespesa: (data: any) => req<any>('/conf-correios/fatura-despesa', { method: 'POST', body: JSON.stringify(data) }),
     rodarFaturaDespesa: () => req<any>('/conf-correios/fatura-despesa/rodar', { method: 'POST' }),
+    entregas: () => req<any>('/conf-correios/entregas'),
+    salvarEntregas: (data: any) => req<any>('/conf-correios/entregas', { method: 'POST', body: JSON.stringify(data) }),
+    rodarEntregas: () => req<any>('/conf-correios/entregas/rodar', { method: 'POST' }),
     testarChave: () => req<any>('/conf-correios/testar-chave', { method: 'POST' }),
   },
   melhorEnvio: {

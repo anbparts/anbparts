@@ -64,6 +64,12 @@ export default function ConfiguracoesGeraisPage() {
   const [correiosEmailTitulo, setCorreiosEmailTitulo] = useState('');
   const [correiosResultado, setCorreiosResultado] = useState('');
   const [correiosRodando, setCorreiosRodando] = useState(false);
+  const [entregaAtivo, setEntregaAtivo] = useState(false);
+  const [entregaHorario, setEntregaHorario] = useState('08:00');
+  const [entregaDestinatario, setEntregaDestinatario] = useState('');
+  const [entregaTitulo, setEntregaTitulo] = useState('');
+  const [entregaResultado, setEntregaResultado] = useState('');
+  const [entregaRodando, setEntregaRodando] = useState(false);
   const [mercadoLivrePerguntasAtivo, setMercadoLivrePerguntasAtivo] = useState(false);
   const [mercadoLivrePerguntasIntervaloMin, setMercadoLivrePerguntasIntervaloMin] = useState('5');
   const [mercadoLivrePerguntasEmailDestinatario, setMercadoLivrePerguntasEmailDestinatario] = useState('');
@@ -120,7 +126,29 @@ export default function ConfiguracoesGeraisPage() {
     }
   }
 
+  async function loadEntregas() {
+    const data = await api.confCorreios.entregas();
+    setEntregaAtivo(!!data.ativo);
+    setEntregaHorario(data.horario || '08:00');
+    setEntregaDestinatario(data.emailDestinatario || '');
+    setEntregaTitulo(data.emailTitulo || '');
+    setEntregaResultado(data.ultimoResultado || '');
+  }
+
+  async function verificarEntregas() {
+    setEntregaRodando(true);
+    try {
+      const r = await api.confCorreios.rodarEntregas();
+      setEntregaResultado(r.resultado || '');
+    } catch (error: any) {
+      setEntregaResultado(`Falhou: ${error.message}`);
+    } finally {
+      setEntregaRodando(false);
+    }
+  }
+
   useEffect(() => {
+    loadEntregas().catch((error) => setEntregaResultado(`Falhou ao carregar: ${error.message}`));
     loadCorreios().catch((error) => setCorreiosResultado(`Falhou ao carregar: ${error.message}`));
     loadConfig()
       .catch((error) => alert(error.message || 'Erro ao carregar configuracoes gerais'))
@@ -158,6 +186,12 @@ export default function ConfiguracoesGeraisPage() {
         emailAtivo: correiosEmailAtivo,
         emailDestinatario: correiosEmailDestinatario,
         emailTitulo: correiosEmailTitulo,
+      });
+      await api.confCorreios.salvarEntregas({
+        ativo: entregaAtivo,
+        horario: entregaHorario,
+        emailDestinatario: entregaDestinatario,
+        emailTitulo: entregaTitulo,
       });
       await loadConfig();
       alert('Configuracoes gerais salvas.');
@@ -300,6 +334,38 @@ export default function ConfiguracoesGeraisPage() {
               <label style={s.label}>Titulo do email das despesas</label>
               <input style={{ ...s.input, width: '100%' }} value={despesasEmailTitulo} onChange={(e) => setDespesasEmailTitulo(e.target.value)} placeholder="ALERTA ANB Parts - Despesas do Dia - Verifique" />
             </div>
+          </div>
+        </div>
+
+        <div style={{ ...s.card, background: '#fefce8', borderColor: '#fde68a' }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--gray-800)', marginBottom: 6 }}>Processo: Entregas dos Correios</div>
+          <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 14 }}>
+            Uma vez por dia, no horário abaixo, consulta o rastreio das etiquetas geradas no sistema que ainda não foram entregues e envia 1 e-mail com as que chegaram (inclui devoluções por logística reversa). Cada objeto é avisado só uma vez.
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <div>
+              <label style={s.label}>Verificação diária</label>
+              <select style={{ ...s.input, width: '100%', cursor: 'pointer' }} value={entregaAtivo ? 'ativa' : 'pausada'} onChange={(e) => setEntregaAtivo(e.target.value === 'ativa')}>
+                <option value="ativa">Ativada</option>
+                <option value="pausada">Desativada</option>
+              </select>
+            </div>
+            <div>
+              <label style={s.label}>Horario</label>
+              <input style={{ ...s.input, width: '100%' }} type="time" value={entregaHorario} onChange={(e) => setEntregaHorario(e.target.value)} />
+            </div>
+            <div>
+              <label style={s.label}>Email destinatario</label>
+              <input style={{ ...s.input, width: '100%' }} value={entregaDestinatario} onChange={(e) => setEntregaDestinatario(e.target.value)} placeholder="vendas@empresa.com.br" />
+            </div>
+            <div>
+              <label style={s.label}>Titulo do email</label>
+              <input style={{ ...s.input, width: '100%' }} value={entregaTitulo} onChange={(e) => setEntregaTitulo(e.target.value)} placeholder="ANB Parts - Correios: peça entregue" />
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginTop: 14 }}>
+            <button type="button" style={{ ...s.btn, background: 'var(--white)', border: '1px solid var(--border)', color: 'var(--gray-800)' }} onClick={verificarEntregas} disabled={entregaRodando}>{entregaRodando ? 'Verificando...' : 'Verificar agora'}</button>
+            {entregaResultado ? <span style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Última execução: {entregaResultado}</span> : null}
           </div>
         </div>
 
