@@ -109,6 +109,8 @@ export default function FaturamentoMotoPage() {
   const [modo, setModo] = usePersistentTab<ViewMode>('aba', 'grafico', ['grafico', 'relatorio', 'estoque', 'giro', 'valor', 'provisao']);
   const [estoqueData, setEstoqueData] = useState<{ meses: string[]; porMoto: any[]; consolidado: any[] } | null>(null);
   const [estoqueLoading, setEstoqueLoading] = useState(false);
+  // ordenacao do quadro Consolidado; null = ordem cronologica
+  const [consolidadoSort, setConsolidadoSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
   const [estoqueMotoFilt, setEstoqueMotoFilt] = useState('todas');
   const [estoqueMarcaFilt, setEstoqueMarcaFilt] = useState('todas');
   const [estoqueAnoFilt, setEstoqueAnoFilt] = useState(currentYear());
@@ -399,6 +401,13 @@ export default function FaturamentoMotoPage() {
     ? (estoqueData?.consolidado || [])
         .filter((c: any) => (!estoqueAnoFilt || String(c.ano) === estoqueAnoFilt) && (!estoqueMesFilt || String(c.mes) === estoqueMesFilt))
     : consolidarEstoquePorPeriodo(estoquePorMotoFiltrado);
+
+  const estoqueConsolidadoTabela = !consolidadoSort ? estoqueConsolidadoFiltrado : [...estoqueConsolidadoFiltrado].sort((a: any, b: any) => {
+    const cronologico = (a.ano - b.ano) || (a.mes - b.mes);
+    if (consolidadoSort.key === 'periodo') return cronologico * consolidadoSort.dir;
+    const dif = (Number(a[consolidadoSort.key]) || 0) - (Number(b[consolidadoSort.key]) || 0);
+    return dif ? dif * consolidadoSort.dir : cronologico;
+  });
 
   const estoqueConsolidadoTitulo = estoqueMotoFilt !== 'todas'
     ? `Consolidado - ${estoqueMotoFilt}`
@@ -820,13 +829,21 @@ export default function FaturamentoMotoPage() {
                     <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                       <thead style={{ background: 'var(--gray-50)', borderBottom: '1px solid var(--border)' }}>
                         <tr>
-                          {['Mês', 'Estoque início', 'Vendido', '% vendido', 'Qtd peças'].map(h => (
-                            <th key={h} style={cs.th}>{h}</th>
+                          {[['periodo', 'Mês'], ['estoqueInicio', 'Estoque início'], ['vendido', 'Vendido'], ['percentual', '% vendido'], ['qtdVendida', 'Qtd peças']].map(([key, h]) => (
+                            <th
+                              key={key}
+                              // 1o clique: crescente; 2o: decrescente; 3o: volta a ordem cronologica
+                              onClick={() => setConsolidadoSort((o) => (!o || o.key !== key ? { key, dir: 1 } : o.dir === 1 ? { key, dir: -1 } : null))}
+                              title="Clique para ordenar"
+                              style={{ ...cs.th, cursor: 'pointer', userSelect: 'none' as const, whiteSpace: 'nowrap' as const }}
+                            >
+                              {h}{consolidadoSort?.key === key ? (consolidadoSort.dir === 1 ? ' ▲' : ' ▼') : ''}
+                            </th>
                           ))}
                         </tr>
                       </thead>
                       <tbody>
-                        {estoqueConsolidadoFiltrado
+                        {estoqueConsolidadoTabela
                           .map((c: any) => {
                             const pct = c.percentual;
                             const pctColor = pct >= 15 ? '#16a34a' : pct >= 7 ? '#d97706' : '#6b7280';
