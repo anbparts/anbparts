@@ -304,12 +304,13 @@ export async function consultarStatusPrePostagem(id: number) {
 // ---- rastreio (SRO) e logistica reversa ----
 export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: boolean; ultimoEvento: string }> {
   const cfg = await lerConfigCorreios();
-  const chaves = [cfg.chaveServicos, cfg.chaveContrato, cfg.chavePrepostagem].filter(Boolean);
-  if (!chaves.length) throw new Error('Correios: salve a chave de acesso do contrato em Conf. Conexoes > Correios.');
-  let falha = '';
-  for (const chave of chaves) {
+  const chaves = [['faturas e rastreio', cfg.chaveServicos], ['contrato', cfg.chaveContrato], ['cartao', cfg.chavePrepostagem]];
+  if (!chaves.some((c) => c[1])) throw new Error('Correios: salve a chave de acesso do contrato em Conf. Conexoes > Correios.');
+  const falhas: string[] = [];
+  for (const [nome, chave] of chaves) {
+    if (!chave) { falhas.push(`chave de ${nome}: nao salva`); continue; }
     const r = await chamar(`${HOST_CORREIOS}/srorastro/v1/objetos/${encodeURIComponent(codigoObjeto)}?resultado=T`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
-    if (!r.ok) { falha = motivoCorreios(r); continue; }
+    if (!r.ok) { falhas.push(`chave de ${nome}: ${motivoCorreios(r)}`); continue; }
     const objeto = r.dados?.objetos?.[0];
     const eventos: any[] = Array.isArray(objeto?.eventos) ? objeto.eventos : [];
     const foiEntregue = (e: any) => (['BDE', 'BDI', 'BDR'].includes(txt(e.codigo)) && Number(e.tipo) === 1) || /entregue ao destinat/i.test(txt(e.descricao));
@@ -317,7 +318,7 @@ export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: 
     const quando = txt(ev?.dtHrCriado).replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, '$3/$2/$1');
     return { entregue: eventos.some(foiEntregue), ultimoEvento: ev ? `${txt(ev.descricao)}${quando ? ` em ${quando}` : ''}` : txt(objeto?.mensagem) || 'sem eventos de rastreio' };
   }
-  throw new Error(`Nao consegui consultar o rastreio nos Correios (${falha}).`);
+  throw new Error(`Nao consegui consultar o rastreio nos Correios (${falhas.join(' | ')}).`);
 }
 
 // etiqueta de ida usada como origem da reversa, com a reversa ativa (se houver)
