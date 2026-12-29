@@ -249,6 +249,8 @@ export default function FaturamentoGeralPage() {
   const [provisaoData, setProvisaoData] = useState<any[] | null>(null);
   const [provisaoLoading, setProvisaoLoading] = useState(false);
   const [provisaoMarca, setProvisaoMarca] = useState('');
+  // ordenacao escolhida no cabecalho da Provisao por Moto; null = ordem padrao
+  const [provisaoOrdem, setProvisaoOrdem] = useState<{ campo: string; dir: 1 | -1 } | null>(null);
   const [mapaCategorias, setMapaCategorias] = useState<Record<string, string[]>>({});
   const [mapaCategoriasCarregado, setMapaCategoriasCarregado] = useState(false);
   const [giroBreakpoints, setGiroBreakpoints] = useState<number[]>(GIRO_BREAKPOINTS_DEFAULT);
@@ -563,6 +565,31 @@ export default function FaturamentoGeralPage() {
     return String(a.moto).localeCompare(String(b.moto));
   });
 
+  // vazio ('—' na tela) devolve null e vai sempre pro fim
+  const valorProvisao = (m: any): string | number | null => {
+    switch (provisaoOrdem?.campo) {
+      case 'id': return Number(m.motoId);
+      case 'moto': return String(m.moto || '');
+      case 'investido': return m.precoCompra;
+      case 'recuperado': return m.receitaLiq;
+      case 'pct': return m.percentualPago;
+      case 'saldo': return m.jaPago ? 0 : Math.max(0, m.saldoRestante);
+      case 'ritmo': return m.receitaPorDia > 0 ? m.receitaPorDia : null;
+      case 'pagar': return m.jaPago ? null : m.diasParaPagar;
+      case 'previsao': return m.dataPayback ? m.dataPayback.getTime() : null;
+      case 'pecas': return m.qtdEstoque;
+      case 'esgotar': return m.diasParaEsgotar;
+      default: return null;
+    }
+  };
+  const provisaoTabela = !provisaoOrdem ? provisaoCalculada : [...provisaoCalculada].sort((a: any, b: any) => {
+    const va = valorProvisao(a);
+    const vb = valorProvisao(b);
+    if (va == null || vb == null) return va == null && vb == null ? 0 : va == null ? 1 : -1;
+    const c = typeof va === 'number' ? va - (vb as number) : va.localeCompare(String(vb), 'pt-BR', { sensitivity: 'base' });
+    return c * provisaoOrdem.dir;
+  });
+
   const provisaoTotalInvestido = provisaoFiltrado.reduce((sum: number, m: any) => sum + m.precoCompra, 0);
   const provisaoTotalRecuperado = provisaoFiltrado.reduce((sum: number, m: any) => sum + m.receitaLiq, 0);
   const provisaoTotalSaldo = provisaoTotalInvestido - provisaoTotalRecuperado;
@@ -864,19 +891,27 @@ export default function FaturamentoGeralPage() {
               <div style={cs.card}>
                 <div style={{ padding: isCompact ? '14px 16px' : '14px 18px', borderBottom: '1px solid var(--border)' }}>
                   <div style={{ fontFamily: 'Fraunces, serif', fontSize: 15, fontWeight: 600 }}>Provisao por Moto</div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>Ordenado por: pagas primeiro, depois por dias restantes (menor pra maior).</div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>{provisaoOrdem ? 'Clique na coluna para inverter; no 3o clique volta a ordem padrao.' : 'Ordenado por: pagas primeiro, depois por dias restantes (menor pra maior). Clique numa coluna para ordenar.'}</div>
                 </div>
                 <div style={{ overflowX: 'auto' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <thead style={{ background: 'var(--gray-50)', borderBottom: '1px solid var(--border)' }}>
-                      <tr>{['ID', 'Moto', 'Investido', 'Recuperado', '% pago', 'Saldo', 'Ritmo (R$/dia)', 'Dias p/ pagar', 'Previsao', 'Pecas rest.', 'Dias p/ esgotar'].map((h) => (
-                        <th key={h} style={cs.th}>{h}</th>
+                      <tr>{[['id', 'ID'], ['moto', 'Moto'], ['investido', 'Investido'], ['recuperado', 'Recuperado'], ['pct', '% pago'], ['saldo', 'Saldo'], ['ritmo', 'Ritmo (R$/dia)'], ['pagar', 'Dias p/ pagar'], ['previsao', 'Previsao'], ['pecas', 'Pecas rest.'], ['esgotar', 'Dias p/ esgotar']].map(([campo, h]) => (
+                        <th
+                          key={campo}
+                          // 1o clique: crescente; 2o: decrescente; 3o: volta a ordem padrao
+                          onClick={() => setProvisaoOrdem((o) => (!o || o.campo !== campo ? { campo, dir: 1 } : o.dir === 1 ? { campo, dir: -1 } : null))}
+                          title="Clique para ordenar"
+                          style={{ ...cs.th, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap', ...(provisaoOrdem?.campo === campo ? { color: 'var(--blue-600)', fontWeight: 800 } : {}) }}
+                        >
+                          {h}{provisaoOrdem?.campo === campo ? (provisaoOrdem.dir === 1 ? ' ▲' : ' ▼') : ''}
+                        </th>
                       ))}</tr>
                     </thead>
                     <tbody>
                       {provisaoCalculada.length === 0 ? (
                         <tr><td colSpan={11} style={{ ...cs.td, textAlign: 'center', color: 'var(--ink-muted)', padding: '30px 20px' }}>Sem dados no filtro</td></tr>
-                      ) : provisaoCalculada.map((m: any) => {
+                      ) : provisaoTabela.map((m: any) => {
                         const pctColor = m.jaPago ? '#16a34a' : (m.percentualPago || 0) >= 60 ? '#16a34a' : (m.percentualPago || 0) >= 25 ? '#d97706' : '#6b7280';
                         return (
                           <tr key={m.motoId}>
