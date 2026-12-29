@@ -10,7 +10,7 @@ import { etiquetaPedidoManual, etiquetaSoMelhorEnvio } from '../lib/etiqueta-man
 import { dadosPostagemDoPedido, danfeSimplificadaPdf } from '../lib/etiqueta-manual';
 import { calcularFreteME } from '../lib/melhorenvio';
 import { etiquetaCorreios100x150 } from '../lib/correios-pdf';
-import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem, baixarRotuloPrePostagem, guardarPdfPrePostagem, cancelarPorCodigo, rastrearObjeto, etiquetaDeIda } from '../lib/correios-api';
+import { avisoToken, cancelarPrePostagem, cancelarPrePostagemPorId, consultarStatusPrePostagem, listarPrePostagens, cotarCorreios, criarPrePostagemComEtiqueta, prePostagemAtiva, salvarPrePostagem, baixarRotuloPrePostagem, guardarPdfPrePostagem, cancelarPorCodigo, rastrearObjeto, etiquetaDeIda, prazoMaximoEntrega } from '../lib/correios-api';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
 
 export const etiquetasTransporteRouter = Router();
@@ -378,7 +378,23 @@ etiquetasTransporteRouter.post('/correios/rastreio', async (req, res) => {
   try {
     const codigo = String(req.body?.codigo || '').replace(/\s/g, '').toUpperCase();
     if (!/^[A-Z]{2}\d{9}[A-Z]{2}$/.test(codigo)) return res.status(400).json({ ok: false, error: 'Codigo de objeto invalido.' });
-    res.json({ ok: true, ...(await rastrearObjeto(codigo)) });
+    const rastro = await rastrearObjeto(codigo);
+    // sem previsao no rastreio: usa a data maxima da API de prazo, a partir da postagem
+    let previsaoPeloPrazo = false;
+    const postado = rastro.eventos.find((e) => /objeto postado/i.test(e.descricao));
+    if (!rastro.previsao && !rastro.entregue && postado) {
+      try {
+        const [etq] = await prisma.$queryRawUnsafe<any[]>(`SELECT "pedidoId","servico",COALESCE("tipo",'ida') AS tipo FROM "CorreiosPrePostagem" WHERE "codigoObjeto"=$1 ORDER BY "id" DESC LIMIT 1`, codigo);
+        if (etq) {
+          const cliente = (await cepDestinoDoPedido(String(etq.pedidoId))).cepDestino;
+          const empresa = (await remetenteEmpresa()).cep;
+          const reversa = etq.tipo === 'reversa';
+          rastro.previsao = await prazoMaximoEntrega({ cepOrigem: reversa ? cliente : empresa, cepDestino: reversa ? empresa : cliente, servico: String(etq.servico || ''), postadoEm: postado.quando });
+          previsaoPeloPrazo = !!rastro.previsao;
+        }
+      } catch { /* sem a previsao o historico continua valendo */ }
+    }
+    res.json({ ok: true, ...rastro, previsaoPeloPrazo });
   } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
 });
 etiquetasTransporteRouter.post('/correios/status', async (req, res) => {

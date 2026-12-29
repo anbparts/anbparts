@@ -17,7 +17,7 @@ type Reversa = {
   pacote: { pesoKg: string; alturaCm: string; larguraCm: string; comprimentoCm: string };
 };
 
-type Rastreio = { codigo: string; carregando: boolean; erro: string; previsao: string; eventos: { quando: string; descricao: string; detalhe: string; de: string; para: string }[] };
+type Rastreio = { codigo: string; carregando: boolean; erro: string; previsao: string; peloPrazo?: boolean; eventos: { quando: string; descricao: string; detalhe: string; de: string; para: string }[] };
 
 function baixarPdf(base64: string, nome: string) {
   const bin = atob(base64);
@@ -98,7 +98,7 @@ export default function EtiquetasCorreios() {
     setRastreio(base);
     // so preenche se o popup ainda estiver aberto no mesmo objeto
     const aplicar = (p: Partial<Rastreio>) => setRastreio((r) => (r && r.codigo === codigoObjeto ? { ...base, carregando: false, ...p } : r));
-    try { const d = await post('rastreio', { codigo: codigoObjeto }); aplicar({ previsao: d.previsao || '', eventos: d.eventos || [] }); }
+    try { const d = await post('rastreio', { codigo: codigoObjeto }); aplicar({ previsao: d.previsao || '', peloPrazo: !!d.previsaoPeloPrazo, eventos: d.eventos || [] }); }
     catch (e: any) { aplicar({ erro: String(e?.message || e) }); }
   }
 
@@ -186,7 +186,7 @@ export default function EtiquetasCorreios() {
           <div style={{ background: 'var(--white)', borderRadius: 14, padding: 18, width: 'min(520px, 100%)', maxHeight: '90vh', overflowY: 'auto', display: 'grid', gap: 12 }} onClick={(e) => e.stopPropagation()}>
             <div>
               <div style={{ fontSize: 16, fontWeight: 700 }}>Rastreio {rastreio.codigo}</div>
-              {rastreio.previsao ? <div style={{ fontSize: 12.5, color: '#1d4ed8' }}>Previsão de entrega: {rastreio.previsao}</div> : null}
+              {rastreio.previsao ? <div style={{ fontSize: 12.5, color: '#1d4ed8' }}>Previsão de entrega: {rastreio.previsao}{rastreio.peloPrazo ? ' (prazo máximo dos Correios)' : ''}</div> : null}
             </div>
             {rastreio.carregando ? <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>Consultando os Correios...</div> : null}
             {rastreio.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{rastreio.erro}</div> : null}

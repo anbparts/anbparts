@@ -326,6 +326,19 @@ export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: 
   throw new Error(`Nao consegui consultar o rastreio nos Correios (${falhas.join(' | ')}).`);
 }
 
+// Data maxima de entrega pela API de prazo, contada a partir da data de postagem (o rastreio nem sempre traz a previsao).
+export async function prazoMaximoEntrega(p: { cepOrigem: string; cepDestino: string; servico: string; postadoEm: string }): Promise<string> {
+  const cfg = await lerConfigCorreios();
+  const codigo = p.servico === 'SEDEX' ? cfg.codigoSedex || '03220' : cfg.codigoPac || '03298';
+  const q = new URLSearchParams({ cepOrigem: p.cepOrigem, cepDestino: p.cepDestino, dtEvento: p.postadoEm.slice(0, 10).replace(/\//g, '-') });
+  for (const chave of [cfg.chaveContrato, cfg.chaveServicos].filter(Boolean)) {
+    const r = await chamar(`${HOST_CORREIOS}/prazo/v1/nacional/${codigo}?${q}`, { headers: { Authorization: `Bearer ${chave}`, Accept: 'application/json' } });
+    const m = r.ok ? /^(\d{4})-(\d{2})-(\d{2})/.exec(txt(r.dados?.dataMaxima)) : null;
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+  return '';
+}
+
 // etiqueta de ida usada como origem da reversa, com a reversa ativa (se houver)
 export async function etiquetaDeIda(id: number) {
   await garantirTabelaPre();
