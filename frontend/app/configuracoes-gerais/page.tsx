@@ -59,6 +59,11 @@ export default function ConfiguracoesGeraisPage() {
   const [despesasEmailHorario, setDespesasEmailHorario] = useState('07:00');
   const [despesasEmailDestinatario, setDespesasEmailDestinatario] = useState('');
   const [despesasEmailTitulo, setDespesasEmailTitulo] = useState('');
+  const [correiosEmailAtivo, setCorreiosEmailAtivo] = useState(false);
+  const [correiosEmailDestinatario, setCorreiosEmailDestinatario] = useState('');
+  const [correiosEmailTitulo, setCorreiosEmailTitulo] = useState('');
+  const [correiosResultado, setCorreiosResultado] = useState('');
+  const [correiosRodando, setCorreiosRodando] = useState(false);
   const [mercadoLivrePerguntasAtivo, setMercadoLivrePerguntasAtivo] = useState(false);
   const [mercadoLivrePerguntasIntervaloMin, setMercadoLivrePerguntasIntervaloMin] = useState('5');
   const [mercadoLivrePerguntasEmailDestinatario, setMercadoLivrePerguntasEmailDestinatario] = useState('');
@@ -95,7 +100,28 @@ export default function ConfiguracoesGeraisPage() {
     setFotosDrivePendentesEmailTitulo(data.fotosDrivePendentesEmailTitulo || '');
   }
 
+  async function loadCorreios() {
+    const data = await api.confCorreios.faturaDespesa();
+    setCorreiosEmailAtivo(!!data.emailAtivo);
+    setCorreiosEmailDestinatario(data.emailDestinatario || '');
+    setCorreiosEmailTitulo(data.emailTitulo || '');
+    setCorreiosResultado(data.ultimoResultado || '');
+  }
+
+  async function rodarCorreios() {
+    setCorreiosRodando(true);
+    try {
+      const r = await api.confCorreios.rodarFaturaDespesa();
+      setCorreiosResultado(r.resultado || '');
+    } catch (error: any) {
+      setCorreiosResultado(`Falhou: ${error.message}`);
+    } finally {
+      setCorreiosRodando(false);
+    }
+  }
+
   useEffect(() => {
+    loadCorreios().catch((error) => setCorreiosResultado(`Falhou ao carregar: ${error.message}`));
     loadConfig()
       .catch((error) => alert(error.message || 'Erro ao carregar configuracoes gerais'))
       .finally(() => setLoading(false));
@@ -127,6 +153,11 @@ export default function ConfiguracoesGeraisPage() {
         fotosDrivePendentesIntervaloMin: Number(fotosDrivePendentesIntervaloMin) || 20,
         fotosDrivePendentesEmailDestinatario,
         fotosDrivePendentesEmailTitulo,
+      });
+      await api.confCorreios.salvarFaturaDespesa({
+        emailAtivo: correiosEmailAtivo,
+        emailDestinatario: correiosEmailDestinatario,
+        emailTitulo: correiosEmailTitulo,
       });
       await loadConfig();
       alert('Configuracoes gerais salvas.');
@@ -269,6 +300,34 @@ export default function ConfiguracoesGeraisPage() {
               <label style={s.label}>Titulo do email das despesas</label>
               <input style={{ ...s.input, width: '100%' }} value={despesasEmailTitulo} onChange={(e) => setDespesasEmailTitulo(e.target.value)} placeholder="ALERTA ANB Parts - Despesas do Dia - Verifique" />
             </div>
+          </div>
+        </div>
+
+        <div style={{ ...s.card, background: '#fefce8', borderColor: '#fde68a' }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--gray-800)', marginBottom: 6 }}>Processo: Fatura dos Correios</div>
+          <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 14 }}>
+            Uma vez por dia (a partir de 05/01/2027) lê a prévia dos Correios e mantém a despesa do frete em Fretes de Envio. Quando a fatura oficial fecha, grava valor, vencimento, código de barras e boleto na despesa e envia este e-mail com o boleto anexo. A despesa é atualizada mesmo com o e-mail desativado.
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+            <div>
+              <label style={s.label}>Envio do e-mail</label>
+              <select style={{ ...s.input, width: '100%', cursor: 'pointer' }} value={correiosEmailAtivo ? 'ativa' : 'pausada'} onChange={(e) => setCorreiosEmailAtivo(e.target.value === 'ativa')}>
+                <option value="ativa">Ativado</option>
+                <option value="pausada">Desativado</option>
+              </select>
+            </div>
+            <div>
+              <label style={s.label}>Email destinatario</label>
+              <input style={{ ...s.input, width: '100%' }} value={correiosEmailDestinatario} onChange={(e) => setCorreiosEmailDestinatario(e.target.value)} placeholder="financeiro@empresa.com.br" />
+            </div>
+            <div>
+              <label style={s.label}>Titulo do email</label>
+              <input style={{ ...s.input, width: '100%' }} value={correiosEmailTitulo} onChange={(e) => setCorreiosEmailTitulo(e.target.value)} placeholder="ANB Parts - Fatura dos Correios fechada" />
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginTop: 14 }}>
+            <button type="button" style={{ ...s.btn, background: 'var(--white)', border: '1px solid var(--border)', color: 'var(--gray-800)' }} onClick={rodarCorreios} disabled={correiosRodando}>{correiosRodando ? 'Atualizando... (até 1 min)' : 'Atualizar despesa agora'}</button>
+            {correiosResultado ? <span style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Última execução: {correiosResultado}</span> : null}
           </div>
         </div>
 

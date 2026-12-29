@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { getConfiguracaoGeral } from '../lib/configuracoes-gerais';
+import { lerConfigFaturaCorreios, rodarFaturaCorreios, salvarConfigFaturaCorreios } from '../lib/correios-fatura';
 
 export const confCorreiosRouter = Router();
 
@@ -140,6 +141,18 @@ confCorreiosRouter.post('/faturas', async (_req, res) => {
   } catch (e: any) {
     res.status(400).json({ ok: false, error: `Nao consegui falar com os Correios: ${e?.message || e}` });
   }
+});
+
+// Despesa automatica da fatura: configuracao do e-mail e execucao manual
+confCorreiosRouter.get('/fatura-despesa', async (_req, res, next) => {
+  try { res.json(await lerConfigFaturaCorreios()); } catch (e) { next(e); }
+});
+confCorreiosRouter.post('/fatura-despesa', async (req, res, next) => {
+  try { res.json(await salvarConfigFaturaCorreios(req.body)); } catch (e) { next(e); }
+});
+confCorreiosRouter.post('/fatura-despesa/rodar', async (_req, res) => {
+  try { res.json({ ok: true, resultado: await rodarFaturaCorreios() }); }
+  catch (e: any) { res.status(400).json({ ok: false, error: e?.message || String(e) }); }
 });
 
 // POST /conf-correios/previa — pede a previa do extrato sintetico (fatura em aberto) e devolve o arquivo como os Correios geram.

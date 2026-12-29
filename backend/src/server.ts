@@ -64,6 +64,7 @@ import { startFotosDrivePendentesScheduler } from './lib/fotos-drive-aviso';
 import { startDetranBaixaDigestScheduler } from './lib/detran-baixa-digest';
 import { startDetranAtivacaoDigestScheduler } from './lib/detran-ativacao-digest';
 import { startReversaoPrecoDescontoScheduler } from './lib/reversao-preco-desconto';
+import { startCorreiosFaturaScheduler } from './lib/correios-fatura';
 
 // Sem esses handlers, uma promise rejeitada sem .catch() em QUALQUER lugar do processo
 // (nao so nessa requisicao) derruba o Node inteiro (padrao desde o Node 15). O Railway reinicia
@@ -164,6 +165,7 @@ app.listen(port, () => {
   startOlxScheduler();
   startBlingPedidosScheduler();
   startPropostasScheduler();
+  startCorreiosFaturaScheduler();
   startImportacaoVendasAutomatica();
   console.log(`ANB Backend rodando na porta ${port}`);
 });
