@@ -559,6 +559,9 @@ export default function VendasBlingPage() {
   const [pedidosManuais, setPedidosManuais] = useState<SeparacaoManualPedido[]>([]);
   const [pedidosManuaisSelecionados, setPedidosManuaisSelecionados] = useState<number[]>([]);
   const [filtroPedidoManual, setFiltroPedidoManual] = useState('');
+  // filtro por data de separacao (YYYY-MM-DD), aplicado sobre os pedidos ja listados
+  const [separacaoDe, setSeparacaoDe] = useState('');
+  const [separacaoAte, setSeparacaoAte] = useState('');
   const [pedidosManuaisExpandidos, setPedidosManuaisExpandidos] = useState<number[]>([]);
   function toggleExpandirPedidoManual(pedidoId: number) {
     setPedidosManuaisExpandidos((prev) => (prev.includes(pedidoId) ? prev.filter((id) => id !== pedidoId) : [...prev, pedidoId]));
@@ -1452,6 +1455,13 @@ export default function VendasBlingPage() {
   const cancelNaoAchados = itens.filter((item) => item.tipo === 'CANCELAMENTO' && item.baixaVinculada && !item.encontrada);
   const filtroPedidoManualNormalizado = filtroPedidoManual.trim().toLowerCase();
   const pedidosManuaisFiltrados = ordenarPedidosManuais(pedidosManuais, pedidoSeparadoEm).filter((pedido) => {
+    if (separacaoDe || separacaoAte) {
+      const separado = pedidoSeparadoEm(pedido.pedidoId);
+      if (!separado) return false;
+      const dia = inputDateString(new Date(separado));
+      if (separacaoDe && dia < separacaoDe) return false;
+      if (separacaoAte && dia > separacaoAte) return false;
+    }
     if (!filtroPedidoManualNormalizado) return true;
     return [
       String(pedido.pedidoNum || ''),
@@ -1459,6 +1469,7 @@ export default function VendasBlingPage() {
       String(pedido.nomeCliente || ''),
       fmtDate(pedido.dataVenda || ''),
       pedido.envioPrevisto ? fmtDate(pedido.envioPrevisto) : '',
+      pedidoSeparadoEm(pedido.pedidoId) ? fmtIsoDate(pedidoSeparadoEm(pedido.pedidoId)) : '',
     ].some((value) => value.toLowerCase().includes(filtroPedidoManualNormalizado));
   });
   const pedidosManuaisSeparados = pedidosManuaisFiltrados.filter((pedido) => pedidoSeparadoEm(pedido.pedidoId)).length;
@@ -1651,6 +1662,28 @@ export default function VendasBlingPage() {
                 onChange={(e) => setFiltroPedidoManual(e.target.value)}
                 placeholder="Buscar por pedido, cliente ou data..."
               />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: 'var(--gray-600)' }}>
+                <span style={{ fontWeight: 700 }}>Separado de</span>
+                <input type="date" value={separacaoDe} onChange={(e) => setSeparacaoDe(e.target.value)} style={{ ...s.input, width: 150, minHeight: isPhone ? 42 : undefined }} />
+                <span>até</span>
+                <input type="date" value={separacaoAte} onChange={(e) => setSeparacaoAte(e.target.value)} style={{ ...s.input, width: 150, minHeight: isPhone ? 42 : undefined }} />
+                <button
+                  type="button"
+                  onClick={() => { const hoje = inputDateString(new Date()); setSeparacaoDe(hoje); setSeparacaoAte(hoje); }}
+                  style={{ ...s.btn, ...phoneButtonStyle, background: 'var(--white)', color: 'var(--gray-800)', border: '1px solid #cbd5e1' }}
+                >
+                  Hoje
+                </button>
+                {(separacaoDe || separacaoAte) && (
+                  <button
+                    type="button"
+                    onClick={() => { setSeparacaoDe(''); setSeparacaoAte(''); }}
+                    style={{ ...s.btn, ...phoneButtonStyle, background: 'var(--white)', color: 'var(--gray-500)', border: '1px solid #cbd5e1' }}
+                  >
+                    Limpar datas
+                  </button>
+                )}
+              </div>
               <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
                 Exibindo {pedidosManuaisFiltrados.length} de {pedidosManuais.length} pedidos · {pedidosManuaisSelecionados.length} selecionado(s) · {pedidosManuaisNaoSeparados} nao separado(s) · {pedidosManuaisSeparados} separado(s)
               </div>
@@ -1710,6 +1743,10 @@ export default function VendasBlingPage() {
                               <div style={{ fontSize: 12, color: 'var(--gray-700)' }}>{fmtDate(pedido.dataVenda)}</div>
                             </div>
                             <div>
+                              <div style={{ fontSize: 10.5, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '.6px' }}>Data separação</div>
+                              <div style={{ fontSize: 12, color: 'var(--gray-700)' }}>{separadoEm ? fmtIsoDate(separadoEm) : '—'}</div>
+                            </div>
+                            <div>
                               <div style={{ fontSize: 10.5, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '.6px' }}>Envio previsto</div>
                               <div style={{ fontSize: 12, color: pedido.envioPrevisto ? '#92400e' : 'var(--gray-500)', fontWeight: pedido.envioPrevisto ? 700 : 400 }}>{pedido.envioPrevisto ? fmtDate(pedido.envioPrevisto) : '—'}</div>
                             </div>
@@ -1750,11 +1787,12 @@ export default function VendasBlingPage() {
                         {[
                           { label: '', width: 48 },
                           { label: 'Pedido', width: '10%' }, { label: 'F/P', width: 48 },
-                          { label: 'Cliente', width: '28%' },
-                          { label: 'Data da venda', width: '13%' },
-                          { label: 'Envio previsto', width: '14%' },
+                          { label: 'Cliente', width: '22%' },
+                          { label: 'Data da venda', width: '11%' },
+                          { label: 'Data Separação', width: '11%' },
+                          { label: 'Envio previsto', width: '12%' },
                           { label: 'Status', width: '22%' },
-                          { label: 'Itens no ANB', width: '10%' },
+                          { label: 'Itens no ANB', width: '8%' },
                         ].map((header, index) => (
                           <th
                             key={`${header.label}-${index}`}
@@ -1780,6 +1818,7 @@ export default function VendasBlingPage() {
                             <td title={pedido.faturado ? 'Faturado (Concluido no Bling)' : 'Pendente de faturamento'} style={{ padding: '8px 10px', fontWeight: 800, fontSize: 14, color: pedido.faturado ? '#16a34a' : '#dc2626' }}>{pedido.faturado ? 'F' : 'P'}</td>
                             <td style={{ padding: '8px 10px', color: 'var(--gray-800)' }}>{pedido.nomeCliente || <span style={{ color: 'var(--gray-400)' }}>—</span>}</td>
                             <td style={{ padding: '8px 10px', color: 'var(--gray-700)' }}>{fmtDate(pedido.dataVenda)}</td>
+                            <td style={{ padding: '8px 10px', color: separadoEm ? 'var(--gray-700)' : 'var(--gray-400)' }}>{separadoEm ? fmtIsoDate(separadoEm) : '—'}</td>
                             <td style={{ padding: '8px 10px', color: pedido.envioPrevisto ? paletaSeparacao(pedido.envioPrevisto, !!separadoEm).cor : 'var(--gray-400)', fontWeight: pedido.envioPrevisto ? 700 : 400 }}>{pedido.envioPrevisto ? fmtDate(pedido.envioPrevisto) : '—'}</td>
                             <td style={{ padding: '8px 10px' }}>
                               <span title={separadoEm ? `PDF gerado em ${fmtIsoDate(separadoEm)}${pedido.envioPrevisto ? ` · envio previsto ${fmtDate(pedido.envioPrevisto)}` : ''}` : 'Ainda sem PDF de separacao gerado'} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: `1px solid ${paletaSeparacao(pedido.envioPrevisto, !!separadoEm).borda}`, background: paletaSeparacao(pedido.envioPrevisto, !!separadoEm).bg, color: paletaSeparacao(pedido.envioPrevisto, !!separadoEm).cor, borderRadius: 999, padding: '3px 8px', fontSize: 11, fontWeight: 800, whiteSpace: 'nowrap' }}>
@@ -1802,7 +1841,7 @@ export default function VendasBlingPage() {
                           {expandido && (
                             <tr style={{ background: '#f8fafc' }}>
                               <td />
-                              <td colSpan={7} style={{ padding: '6px 10px 10px' }}>
+                              <td colSpan={8} style={{ padding: '6px 10px 10px' }}>
                                 <div style={{ display: 'grid', gap: 4 }}>
                                   {(pedido.itens || []).length === 0 ? (
                                     <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>Sem itens registrados.</span>
