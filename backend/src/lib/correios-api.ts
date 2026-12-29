@@ -290,7 +290,7 @@ export async function consultarStatusPrePostagem(id: number) {
   let texto = `${nomes[cod] || String(item.descStatusAtual || 'Status ' + cod)}${item.prazoPostagem && cod <= 2 ? ` - postar ate ${String(item.prazoPostagem).slice(0, 10)}` : ''}`;
   // rastreio do objeto (entrega); se a API nao responder, fica so o status da pre-postagem
   if (cod === 3 && r.codigoObjeto) {
-    const rastro = await rastrearObjeto(String(r.codigoObjeto)).catch((e: any) => ({ entregue: false, ultimoEvento: String(e?.message || e) }));
+    const rastro = await rastrearObjeto(String(r.codigoObjeto)).catch((e: any) => ({ ultimoEvento: String(e?.message || e) }));
     if (rastro?.ultimoEvento) texto += ` - ${rastro.ultimoEvento}`;
   }
   const novoStatus = cod === 5 ? 'cancelada' : cod === 4 ? 'expirada' : cod === 6 ? 'estornada' : r.status;
@@ -302,7 +302,11 @@ export async function consultarStatusPrePostagem(id: number) {
 }
 
 // ---- rastreio (SRO) e logistica reversa ----
-export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: boolean; ultimoEvento: string }> {
+export type EventoRastreio = { quando: string; descricao: string; detalhe: string; de: string; para: string };
+// "Agencia dos Correios, Jundiai - SP"
+const localRastro = (u: any) => [txt(u?.tipo), [txt(u?.endereco?.cidade), txt(u?.endereco?.uf)].filter(Boolean).join(' - ') || txt(u?.nome)].filter(Boolean).join(', ');
+
+export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: boolean; ultimoEvento: string; previsao: string; eventos: EventoRastreio[] }> {
   const cfg = await lerConfigCorreios();
   const chaves = [['faturas e rastreio', cfg.chaveServicos], ['contrato', cfg.chaveContrato], ['cartao', cfg.chavePrepostagem]];
   if (!chaves.some((c) => c[1])) throw new Error('Correios: salve a chave de acesso do contrato em Conf. Conexoes > Correios.');
@@ -316,7 +320,8 @@ export async function rastrearObjeto(codigoObjeto: string): Promise<{ entregue: 
     const foiEntregue = (e: any) => (['BDE', 'BDI', 'BDR'].includes(txt(e.codigo)) && Number(e.tipo) === 1) || /entregue ao destinat/i.test(txt(e.descricao));
     const ev = eventos.find(foiEntregue) || eventos[0]; // os eventos vem do mais novo para o mais antigo
     const quando = txt(ev?.dtHrCriado).replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, '$3/$2/$1');
-    return { entregue: eventos.some(foiEntregue), ultimoEvento: ev ? `${txt(ev.descricao)}${quando ? ` em ${quando}` : ''}` : txt(objeto?.mensagem) || 'sem eventos de rastreio' };
+    const dataHora = (v: any) => txt(v).replace(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?.*$/, (_m: string, a: string, mes: string, d: string, h?: string) => `${d}/${mes}/${a}${h ? ` ${h}` : ''}`);
+    return { previsao: dataHora(objeto?.dtPrevista).slice(0, 10), eventos: eventos.map((e) => ({ quando: dataHora(e.dtHrCriado), descricao: txt(e.descricao), detalhe: txt(e.detalhe), de: localRastro(e.unidade), para: localRastro(e.unidadeDestino) })), entregue: eventos.some(foiEntregue), ultimoEvento: ev ? `${txt(ev.descricao)}${quando ? ` em ${quando}` : ''}` : txt(objeto?.mensagem) || 'sem eventos de rastreio' };
   }
   throw new Error(`Nao consegui consultar o rastreio nos Correios (${falhas.join(' | ')}).`);
 }

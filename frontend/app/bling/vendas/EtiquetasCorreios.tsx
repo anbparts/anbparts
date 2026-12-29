@@ -17,6 +17,8 @@ type Reversa = {
   pacote: { pesoKg: string; alturaCm: string; larguraCm: string; comprimentoCm: string };
 };
 
+type Rastreio = { codigo: string; carregando: boolean; erro: string; previsao: string; eventos: { quando: string; descricao: string; detalhe: string; de: string; para: string }[] };
+
 function baixarPdf(base64: string, nome: string) {
   const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);
@@ -58,6 +60,7 @@ export default function EtiquetasCorreios() {
   const [cancelandoCodigo, setCancelandoCodigo] = useState(false);
   const [okCodigo, setOkCodigo] = useState('');
   const [rev, setRev] = useState<Reversa | null>(null);
+  const [rastreio, setRastreio] = useState<Rastreio | null>(null);
   const [gerando, setGerando] = useState(false);
   const [erroReversa, setErroReversa] = useState('');
   const [avisoReversa, setAvisoReversa] = useState('');
@@ -89,6 +92,15 @@ export default function EtiquetasCorreios() {
   useEffect(() => { carregar(); }, []);
 
   const troca = (id: number, p: Partial<Linha>) => setItens((l) => l.map((x) => (x.id === id ? { ...x, ...p } : x)));
+
+  async function abrirRastreio(codigoObjeto: string) {
+    const base: Rastreio = { codigo: codigoObjeto, carregando: true, erro: '', previsao: '', eventos: [] };
+    setRastreio(base);
+    // so preenche se o popup ainda estiver aberto no mesmo objeto
+    const aplicar = (p: Partial<Rastreio>) => setRastreio((r) => (r && r.codigo === codigoObjeto ? { ...base, carregando: false, ...p } : r));
+    try { const d = await post('rastreio', { codigo: codigoObjeto }); aplicar({ previsao: d.previsao || '', eventos: d.eventos || [] }); }
+    catch (e: any) { aplicar({ erro: String(e?.message || e) }); }
+  }
 
   async function status(l: Linha) {
     setOcupado(l.id); setErro('');
@@ -169,6 +181,39 @@ export default function EtiquetasCorreios() {
       </div>
       {erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap', background: '#fff7f7', border: '1px solid #fecaca', borderRadius: 8, padding: '8px 10px' }}>{erro}</div> : null}
       {avisoReversa ? <div style={{ fontSize: 13, color: '#166534', whiteSpace: 'pre-wrap', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: '8px 10px' }}>{avisoReversa}</div> : null}
+      {rastreio ? (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }} onClick={() => setRastreio(null)}>
+          <div style={{ background: 'var(--white)', borderRadius: 14, padding: 18, width: 'min(520px, 100%)', maxHeight: '90vh', overflowY: 'auto', display: 'grid', gap: 12 }} onClick={(e) => e.stopPropagation()}>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 700 }}>Rastreio {rastreio.codigo}</div>
+              {rastreio.previsao ? <div style={{ fontSize: 12.5, color: '#1d4ed8' }}>Previsão de entrega: {rastreio.previsao}</div> : null}
+            </div>
+            {rastreio.carregando ? <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>Consultando os Correios...</div> : null}
+            {rastreio.erro ? <div style={{ fontSize: 12.5, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{rastreio.erro}</div> : null}
+            {!rastreio.carregando && !rastreio.erro && !rastreio.eventos.length ? <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>Os Correios ainda não têm eventos para este objeto.</div> : null}
+            <div>
+              {rastreio.eventos.map((ev, n) => (
+                <div key={n} style={{ display: 'grid', gridTemplateColumns: '14px 1fr', gap: 10 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                    <span style={{ width: 11, height: 11, borderRadius: 999, marginTop: 4, background: n === 0 ? '#1d4ed8' : '#cbd5e1' }} />
+                    {n < rastreio.eventos.length - 1 ? <span style={{ flex: 1, width: 2, background: '#e2e8f0' }} /> : null}
+                  </div>
+                  <div style={{ paddingBottom: 14, fontSize: 12.5 }}>
+                    <div style={{ fontWeight: 700, color: n === 0 ? '#1d4ed8' : 'var(--gray-800)' }}>{ev.descricao}</div>
+                    {ev.de ? <div style={{ color: 'var(--gray-600)' }}>{ev.para ? 'de ' : ''}{ev.de}</div> : null}
+                    {ev.para ? <div style={{ color: 'var(--gray-600)' }}>para {ev.para}</div> : null}
+                    {ev.detalhe ? <div style={{ color: 'var(--gray-600)' }}>{ev.detalhe}</div> : null}
+                    <div style={{ color: 'var(--gray-500)', fontSize: 11.5 }}>{ev.quando}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" style={btn} onClick={() => setRastreio(null)}>Fechar</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {rev ? (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }}>
           <div style={{ background: 'var(--white)', borderRadius: 14, padding: 18, width: 'min(640px, 100%)', maxHeight: '92vh', overflowY: 'auto', display: 'grid', gap: 12 }}>
@@ -220,7 +265,7 @@ export default function EtiquetasCorreios() {
                   <td style={{ ...td, fontWeight: 700 }}>#{l.pedidoNum || l.pedidoId}</td>
                   <td style={td}>{l.cliente || '—'}<div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>{[l.cidade, l.uf].filter(Boolean).join('/')}</div></td>
                   <td style={td}>{l.servico || '—'}{l.tipo === 'reversa' ? <span style={{ marginLeft: 6, background: '#eff6ff', color: '#1d4ed8', borderRadius: 999, padding: '1px 7px', fontSize: 11, fontWeight: 700 }}>Reversa</span> : null}{l.validade ? <div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>postar até {l.validade}</div> : null}<div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>{moeda(l.preco)}</div></td>
-                  <td style={{ ...td, fontFamily: 'monospace' }}>{l.codigoObjeto || '—'}</td>
+                  <td style={{ ...td, fontFamily: 'monospace' }}>{l.codigoObjeto ? <button type="button" onClick={() => abrirRastreio(l.codigoObjeto as string)} title="Ver o histórico do rastreio" style={{ background: 'none', border: 0, padding: 0, font: 'inherit', color: '#1d4ed8', textDecoration: 'underline', cursor: 'pointer' }}>{l.codigoObjeto}</button> : '—'}</td>
                   <td style={td}>{dh(l.criadoEm)}</td>
                   <td style={td}>
                     <span style={{ background: c.bg, color: c.fg, borderRadius: 999, padding: '2px 9px', fontSize: 11.5, fontWeight: 700 }}>{c.txt}</span>

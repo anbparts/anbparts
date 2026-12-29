@@ -352,6 +352,13 @@ etiquetasTransporteRouter.get('/correios/lista', async (_req, res) => {
   try { res.json({ ok: true, itens: await listarPrePostagens() }); }
   catch (e: any) { res.status(500).json({ ok: false, error: String(e?.message || e) }); }
 });
+etiquetasTransporteRouter.post('/correios/rastreio', async (req, res) => {
+  try {
+    const codigo = String(req.body?.codigo || '').replace(/\s/g, '').toUpperCase();
+    if (!/^[A-Z]{2}\d{9}[A-Z]{2}$/.test(codigo)) return res.status(400).json({ ok: false, error: 'Codigo de objeto invalido.' });
+    res.json({ ok: true, ...(await rastrearObjeto(codigo)) });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
 etiquetasTransporteRouter.post('/correios/status', async (req, res) => {
   try { res.json({ ok: true, ...(await consultarStatusPrePostagem(Number(req.body?.id) || 0)) }); }
   catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
