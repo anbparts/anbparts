@@ -542,7 +542,7 @@ export default function VendasBlingPage() {
   const [dataFim, setDataFim] = useState(() => defaultDateRange().dataFim);
   const [buscando, setBuscando] = useState(false);
   const [carregandoSeparacao, setCarregandoSeparacao] = useState(false);
-  const [envioModal, setEnvioModal] = useState<{ pedidoId: number; pedidoNum: string; data: string } | null>(null);
+  const [envioModal, setEnvioModal] = useState<{ pedidos: { pedidoId: number; pedidoNum: string; envioPrevisto?: string | null }[]; data: string } | null>(null);
   const [salvandoEnvio, setSalvandoEnvio] = useState(false);
   const [carregandoPedidosManuais, setCarregandoPedidosManuais] = useState(false);
   const [gerandoPdf, setGerandoPdf] = useState(false);
@@ -850,25 +850,34 @@ export default function VendasBlingPage() {
     }
   }
 
-  // Define (ou remove) a data de envio posterior do pedido selecionado.
+  // Define (ou remove) a data de envio posterior dos pedidos selecionados.
   async function salvarEnvioPosterior(remover = false) {
     if (!envioModal) return;
     if (!remover && !/^\d{4}-\d{2}-\d{2}$/.test(envioModal.data)) { alert('Informe a data em que o pedido será enviado.'); return; }
+    // na remocao em massa, so mexe em quem tem data
+    const alvos = remover ? envioModal.pedidos.filter((p) => p.envioPrevisto) : envioModal.pedidos;
+    if (remover && alvos.length > 1 && !confirm(`Remover a data de envio de ${alvos.length} pedidos?`)) return;
+    const envioPrevisto = remover ? null : envioModal.data;
     setSalvandoEnvio(true);
-    try {
-      const response = await fetch(`${API}/bling/pedido-envio-posterior`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pedidoId: envioModal.pedidoId, envioPrevisto: remover ? null : envioModal.data }),
-      });
-      const data = await parseJsonResponse(response);
-      if (!response.ok || !data.ok) { alert(data.error || 'Erro ao salvar a data de envio.'); return; }
-      setPedidosManuais((prev) => prev.map((p) => p.pedidoId === envioModal.pedidoId ? { ...p, envioPrevisto: remover ? null : envioModal.data } : p));
-      setEnvioModal(null);
-    } catch (e: any) {
-      alert(`Erro: ${e?.message || e}`);
-    } finally {
-      setSalvandoEnvio(false);
+    const falhas: string[] = [];
+    const feitos: number[] = [];
+    for (const alvo of alvos) {
+      try {
+        const response = await fetch(`${API}/bling/pedido-envio-posterior`, {
+          method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pedidoId: alvo.pedidoId, envioPrevisto }),
+        });
+        const data = await parseJsonResponse(response);
+        if (!response.ok || !data.ok) falhas.push(`#${alvo.pedidoNum}: ${data.error || 'erro ao salvar'}`);
+        else feitos.push(alvo.pedidoId);
+      } catch (e: any) {
+        falhas.push(`#${alvo.pedidoNum}: ${e?.message || e}`);
+      }
     }
+    setPedidosManuais((prev) => prev.map((p) => feitos.indexOf(p.pedidoId) >= 0 ? { ...p, envioPrevisto } : p));
+    setSalvandoEnvio(false);
+    if (falhas.length) alert(`Não consegui salvar:\n${falhas.join('\n')}`);
+    else setEnvioModal(null);
   }
 
   function togglePedidoManual(pedidoId: number) {
@@ -1570,14 +1579,17 @@ export default function VendasBlingPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    const p = pedidosManuais.find((x) => x.pedidoId === pedidosManuaisSelecionados[0]);
-                    if (p) setEnvioModal({ pedidoId: p.pedidoId, pedidoNum: p.pedidoNum, data: p.envioPrevisto || '' });
+                    const pedidos = pedidosManuais.filter((x) => pedidosManuaisSelecionadosSet.has(x.pedidoId))
+                      .map((x) => ({ pedidoId: x.pedidoId, pedidoNum: x.pedidoNum, envioPrevisto: x.envioPrevisto }));
+                    if (!pedidos.length) return;
+                    const data = pedidos[0].envioPrevisto || '';
+                    setEnvioModal({ pedidos, data: pedidos.every((x) => (x.envioPrevisto || '') === data) ? data : '' });
                   }}
-                  disabled={pedidosManuaisSelecionados.length !== 1}
-                  title={pedidosManuaisSelecionados.length === 1 ? 'Define a data em que este pedido será enviado' : 'Selecione exatamente 1 pedido'}
-                  style={{ ...s.btn, ...phoneButtonStyle, background: 'var(--white)', color: 'var(--gray-800)', border: '1px solid #cbd5e1', opacity: pedidosManuaisSelecionados.length !== 1 ? 0.5 : 1 }}
+                  disabled={!pedidosManuaisSelecionados.length}
+                  title={pedidosManuaisSelecionados.length ? 'Define ou remove a data de envio dos pedidos selecionados' : 'Selecione um ou mais pedidos'}
+                  style={{ ...s.btn, ...phoneButtonStyle, background: 'var(--white)', color: 'var(--gray-800)', border: '1px solid #cbd5e1', opacity: !pedidosManuaisSelecionados.length ? 0.5 : 1 }}
                 >
-                  Envio posterior
+                  Envio posterior{pedidosManuaisSelecionados.length > 1 ? ` (${pedidosManuaisSelecionados.length})` : ''}
                 </button>
                 <button
                   type="button"
@@ -2014,14 +2026,19 @@ export default function VendasBlingPage() {
         {envioModal && (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100, padding: 16 }} onClick={() => setEnvioModal(null)}>
             <div style={{ background: '#fff', borderRadius: 14, width: '100%', maxWidth: 420, padding: 18, boxShadow: '0 20px 60px rgba(0,0,0,0.3)', display: 'grid', gap: 12 }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--gray-800)' }}>Envio posterior — Pedido #{envioModal.pedidoNum}</div>
+              <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--gray-800)' }}>Envio posterior — {envioModal.pedidos.length === 1 ? `Pedido #${envioModal.pedidos[0].pedidoNum}` : `${envioModal.pedidos.length} pedidos`}</div>
+              {envioModal.pedidos.length > 1 && (
+                <div style={{ fontSize: 12.5, color: 'var(--gray-800)', fontWeight: 600, maxHeight: 80, overflowY: 'auto' }}>
+                  {envioModal.pedidos.map((p) => `#${p.pedidoNum}`).join(', ')}
+                </div>
+              )}
               <div style={{ fontSize: 12.5, color: 'var(--gray-600)' }}>A peça pode ser separada agora, mas só será enviada na data abaixo. O pedido passa a aparecer como "Separado - Envio posterior" e a data entra no relatório e no PDF.</div>
               <label style={{ display: 'grid', gap: 4, fontSize: 12, color: 'var(--gray-600)' }}>Data de envio
                 <input type="date" style={{ ...s.input, minHeight: 40 }} value={envioModal.data} onChange={(e) => setEnvioModal({ ...envioModal, data: e.target.value })} />
               </label>
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                {pedidosManuais.find((p) => p.pedidoId === envioModal.pedidoId)?.envioPrevisto && (
-                  <button type="button" disabled={salvandoEnvio} onClick={() => salvarEnvioPosterior(true)} style={{ ...s.btn, background: 'var(--white)', color: '#b91c1c', border: '1px solid #fecaca' }}>Remover data</button>
+                {envioModal.pedidos.some((p) => p.envioPrevisto) && (
+                  <button type="button" disabled={salvandoEnvio} onClick={() => salvarEnvioPosterior(true)} style={{ ...s.btn, background: 'var(--white)', color: '#b91c1c', border: '1px solid #fecaca' }}>Remover data{envioModal.pedidos.length > 1 ? ` (${envioModal.pedidos.filter((p) => p.envioPrevisto).length})` : ''}</button>
                 )}
                 <button type="button" disabled={salvandoEnvio} onClick={() => setEnvioModal(null)} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Cancelar</button>
                 <button type="button" disabled={salvandoEnvio || !envioModal.data} onClick={() => salvarEnvioPosterior(false)} style={{ ...s.btn, background: '#0f172a', color: '#fff', opacity: salvandoEnvio || !envioModal.data ? 0.6 : 1 }}>{salvandoEnvio ? 'Salvando...' : 'Salvar'}</button>
