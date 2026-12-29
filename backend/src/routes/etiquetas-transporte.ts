@@ -273,6 +273,22 @@ async function etiquetaGuardada(pedidoId: string, pedidoNum: string, reg: any, a
   return pdf.toString('base64');
 }
 
+// Limites de tamanho que os Correios aceitam em cada campo do endereco
+const enderecoCorreios = (d: any) => ({
+  nome: tx(d?.nome).slice(0, 50), cep: dg(d?.cep), logradouro: tx(d?.logradouro).slice(0, 50), numero: tx(d?.numero).slice(0, 6),
+  complemento: tx(d?.complemento).slice(0, 30), bairro: tx(d?.bairro).slice(0, 30), cidade: tx(d?.cidade).slice(0, 30), uf: tx(d?.uf).toUpperCase().slice(0, 2),
+});
+
+// POST /etiquetas-transporte/correios/destinatario { pedidoId } -> endereco lido do Bling, para conferir/ajustar antes de gerar
+etiquetasTransporteRouter.post('/correios/destinatario', async (req, res) => {
+  try {
+    const pedidoId = String(Number(req.body?.pedidoId) || '');
+    if (!pedidoId) return res.status(400).json({ ok: false, error: 'Informe o pedido.' });
+    const dados = await dadosPostagemDoPedido(pedidoId, [], true);
+    res.json({ ok: true, destinatario: enderecoCorreios(dados.destinatario) });
+  } catch (e: any) { res.status(502).json({ ok: false, error: String(e?.message || e) }); }
+});
+
 // POST /etiquetas-transporte/correios/gerar { pedidoId, servico:'PAC'|'SEDEX', pacote } -> cria a pre-postagem (contrato ANB) e devolve a etiqueta em PDF
 etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
   try {
@@ -283,7 +299,13 @@ etiquetasTransporteRouter.post('/correios/gerar', async (req, res) => {
     if (!pacoteValido(pacote)) return res.status(400).json({ ok: false, error: 'Preencha peso, altura, largura e comprimento (maiores que zero).' });
     if (await prePostagemAtiva(pedidoId)) return res.status(409).json({ ok: false, error: 'Este pedido ja tem etiqueta Correios gerada. Reimprima ou cancele a pre-postagem antes de gerar outra.' });
     const avisos: string[] = [];
-    const [dados, itens, origem] = await Promise.all([dadosPostagemDoPedido(pedidoId, avisos), itensDoPedido(pedidoId), remetenteEmpresa()]);
+    // endereco conferido/ajustado na tela (vale so para esta etiqueta; nao altera o Bling)
+    const ajustado = req.body?.destinatario ? enderecoCorreios(req.body.destinatario) : null;
+    if (ajustado && (!ajustado.nome || ajustado.cep.length !== 8 || !ajustado.logradouro || !ajustado.bairro || !ajustado.cidade || ajustado.uf.length !== 2)) {
+      return res.status(400).json({ ok: false, error: 'Preencha nome, CEP (8 digitos), logradouro, bairro, cidade e UF do destinatario.' });
+    }
+    const [dados, itens, origem] = await Promise.all([dadosPostagemDoPedido(pedidoId, avisos, !!ajustado), itensDoPedido(pedidoId), remetenteEmpresa()]);
+    if (ajustado) dados.destinatario = ajustado;
     if (origem.cep.length !== 8 || !origem.logradouro || !origem.cidade || !origem.uf) return res.status(400).json({ ok: false, error: 'Endereco da empresa incompleto no cadastro (Empresa > Dados Empresa > endereco completo).' });
     const valor = num(req.body?.valorDeclarado) || itens.reduce((t, i) => t + i.valor * i.quantidade, 0);
     // codigo do servico no contrato (mesma busca da cotacao)

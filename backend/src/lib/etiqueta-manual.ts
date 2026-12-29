@@ -245,7 +245,7 @@ export async function etiquetaPedidoManual(pedidoId: string, pedidoNumLocal: str
 }
 
 // Dados do pedido para a pre-postagem dos Correios: destinatario (entrega -> NF -> cadastro do contato) e chave da NF-e (se houver).
-export async function dadosPostagemDoPedido(pedidoId: string, avisos: string[]) {
+export async function dadosPostagemDoPedido(pedidoId: string, avisos: string[], aceitarIncompleto = false) {
   const { blingReq } = await import('../routes/bling');
   let pedido: any;
   try { pedido = (await blingReq(`/pedidos/vendas/${pedidoId}`) as any)?.data; }
@@ -266,7 +266,8 @@ export async function dadosPostagemDoPedido(pedidoId: string, avisos: string[]) 
     try { contato = (await blingReq(`/contatos/${pedido.contato.id}`) as any)?.data; } catch { /* segue sem o cadastro do contato */ }
   }
   if (!completo(destinatario) && contato) destinatario = enderecoJson(nome, contato?.endereco?.geral || contato?.endereco);
-  if (!completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
+  // na conferencia da etiqueta o endereco pode vir incompleto: o usuario preenche na tela
+  if (!aceitarIncompleto && !completo(destinatario)) throw new Error('Pedido sem endereco completo do cliente (preencha o endereco de entrega no Bling).');
   const bruto = digitos(contato?.celular || contato?.telefone);
   const fone = bruto.length > 11 ? bruto.replace(/^55/, '') : bruto; // tira o DDI
   return {

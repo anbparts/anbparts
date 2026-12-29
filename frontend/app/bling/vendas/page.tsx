@@ -562,6 +562,8 @@ export default function VendasBlingPage() {
   // filtro por data de separacao (YYYY-MM-DD), aplicado sobre os pedidos ja listados
   const [separacaoDe, setSeparacaoDe] = useState('');
   const [separacaoAte, setSeparacaoAte] = useState('');
+  // ordenacao escolhida no cabecalho; null = ordem padrao (pendentes, envio posterior, separados)
+  const [ordemSep, setOrdemSep] = useState<{ campo: string; dir: 1 | -1 } | null>(null);
   const [pedidosManuaisExpandidos, setPedidosManuaisExpandidos] = useState<number[]>([]);
   function toggleExpandirPedidoManual(pedidoId: number) {
     setPedidosManuaisExpandidos((prev) => (prev.includes(pedidoId) ? prev.filter((id) => id !== pedidoId) : [...prev, pedidoId]));
@@ -901,7 +903,7 @@ export default function VendasBlingPage() {
 
   // Etiqueta Transporte (1 pedido): cota Melhor Envio + Correios (PAC/SEDEX do contrato). Escolhendo Correios, gera a pre-postagem e a etiqueta.
   type CotacaoPacote = { pesoKg: string; alturaCm: string; larguraCm: string; comprimentoCm: string };
-  const [cotacao, setCotacao] = useState<{ pedidoId: number; fase: '' | 'dados' | 'cotar' | 'gerar'; dados: any; pacote: CotacaoPacote; resultado: any; erro: string } | null>(null);
+  const [cotacao, setCotacao] = useState<{ pedidoId: number; fase: '' | 'dados' | 'cotar' | 'gerar'; dados: any; pacote: CotacaoPacote; resultado: any; erro: string; revisao?: { servico: 'PAC' | 'SEDEX'; destinatario: Record<string, string> } | null } | null>(null);
   const numCot = (v: string) => Number(String(v || '').replace(',', '.')) || 0;
   const [verTodasMe, setVerTodasMe] = useState(false);
 
@@ -937,20 +939,34 @@ export default function VendasBlingPage() {
     }
   }
 
-  async function gerarEtiquetaCorreios(servico: 'PAC' | 'SEDEX') {
+  // Antes de criar a pre-postagem, mostra o endereco do Bling para conferir/ajustar.
+  async function revisarEnderecoCorreios(servico: 'PAC' | 'SEDEX') {
     if (!cotacao) return;
-    if (!confirm(`Gerar a etiqueta dos Correios (${servico}) para o pedido #${cotacao.dados?.pedidoNum || ''}?\nIsso cria a pre-postagem no contrato da ANB.`)) return;
+    setCotacao({ ...cotacao, fase: 'gerar', erro: '', revisao: null });
+    try {
+      const r = await fetch(`${API}/etiquetas-transporte/correios/destinatario`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pedidoId: cotacao.pedidoId }) });
+      const d = await parseJsonResponse(r);
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao ler o endereco');
+      setCotacao((c) => (c ? { ...c, fase: '', revisao: { servico, destinatario: d.destinatario } } : c));
+    } catch (e: any) {
+      setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
+    }
+  }
+
+  async function gerarEtiquetaCorreios() {
+    if (!cotacao || !cotacao.revisao) return;
+    const { servico, destinatario } = cotacao.revisao;
     setCotacao({ ...cotacao, fase: 'gerar', erro: '' });
     try {
       const pk = cotacao.pacote;
       const r = await fetch(`${API}/etiquetas-transporte/correios/gerar`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pedidoId: cotacao.pedidoId, servico, pacote: { pesoKg: numCot(pk.pesoKg), alturaCm: numCot(pk.alturaCm), larguraCm: numCot(pk.larguraCm), comprimentoCm: numCot(pk.comprimentoCm) } }),
+        body: JSON.stringify({ pedidoId: cotacao.pedidoId, servico, destinatario, pacote: { pesoKg: numCot(pk.pesoKg), alturaCm: numCot(pk.alturaCm), larguraCm: numCot(pk.larguraCm), comprimentoCm: numCot(pk.comprimentoCm) } }),
       });
       const d = await parseJsonResponse(r);
       if (!r.ok || !d.ok) throw new Error(d.error || 'Erro ao gerar a etiqueta');
       // nao baixa/imprime na hora: a etiqueta fica guardada e sai junto das demais no Imp. Etiq. Transp / no popup apos o PDF, ou em Reimprimir
-      setCotacao((c) => (c ? { ...c, fase: '', erro: '', dados: c.dados ? { ...c.dados, correiosAtiva: { servico, codigoObjeto: d.codigoObjeto, criadoEm: new Date().toISOString() } } : c.dados } : c));
+      setCotacao((c) => (c ? { ...c, fase: '', erro: '', revisao: null, dados: c.dados ? { ...c.dados, correiosAtiva: { servico, codigoObjeto: d.codigoObjeto, criadoEm: new Date().toISOString() } } : c.dados } : c));
       alert(`${d.etiquetaPendente ? `Pre-postagem ${servico} criada, mas a etiqueta ainda nao saiu dos Correios.` : `Etiqueta ${servico} gerada e guardada (nao foi impressa). Ela sai junto das demais no Imp. Etiq. Transp, ou use Reimprimir.`} Objeto: ${d.codigoObjeto || '(sem codigo)'}${(d.avisos || []).length ? `\n\n${(d.avisos as string[]).map((t) => `- ${t}`).join('\n')}` : ''}`);
     } catch (e: any) {
       setCotacao((c) => (c ? { ...c, fase: '', erro: String(e?.message || e) } : c));
@@ -1472,6 +1488,28 @@ export default function VendasBlingPage() {
       pedidoSeparadoEm(pedido.pedidoId) ? fmtIsoDate(pedidoSeparadoEm(pedido.pedidoId)) : '',
     ].some((value) => value.toLowerCase().includes(filtroPedidoManualNormalizado));
   });
+  if (ordemSep) {
+    const { campo, dir } = ordemSep;
+    const valorDe = (p: SeparacaoManualPedido): string | number => {
+      const separado = pedidoSeparadoEm(p.pedidoId);
+      if (campo === 'pedido') return Number(p.pedidoNum) || 0;
+      if (campo === 'fp') return p.faturado ? 'F' : 'P';
+      if (campo === 'cliente') return p.nomeCliente || '';
+      if (campo === 'venda') return p.dataVenda || '';
+      if (campo === 'separacao') return separado || '';
+      if (campo === 'envio') return p.envioPrevisto || '';
+      if (campo === 'status') return rotuloSeparacao(p.envioPrevisto, separado);
+      return Number(p.quantidadeItens) || 0;
+    };
+    pedidosManuaisFiltrados.sort((a, b) => {
+      const va = valorDe(a);
+      const vb = valorDe(b);
+      // vazios sempre no fim, nos dois sentidos
+      if ((va === '') !== (vb === '')) return va === '' ? 1 : -1;
+      const c = typeof va === 'number' ? va - (vb as number) : String(va).localeCompare(String(vb), 'pt-BR', { sensitivity: 'base' });
+      return c ? c * dir : (Number(b.pedidoNum) || 0) - (Number(a.pedidoNum) || 0);
+    });
+  }
   const pedidosManuaisSeparados = pedidosManuaisFiltrados.filter((pedido) => pedidoSeparadoEm(pedido.pedidoId)).length;
   const pedidosManuaisNaoSeparados = Math.max(0, pedidosManuaisFiltrados.length - pedidosManuaisSeparados);
   const pedidosManuaisSelecionadosSet = new Set(pedidosManuaisSelecionados);
@@ -1786,19 +1824,22 @@ export default function VendasBlingPage() {
                       <tr>
                         {[
                           { label: '', width: 48 },
-                          { label: 'Pedido', width: '10%' }, { label: 'F/P', width: 48 },
-                          { label: 'Cliente', width: '22%' },
-                          { label: 'Data da venda', width: '11%' },
-                          { label: 'Data Separação', width: '11%' },
-                          { label: 'Envio previsto', width: '12%' },
-                          { label: 'Status', width: '22%' },
-                          { label: 'Itens no ANB', width: '8%' },
+                          { label: 'Pedido', campo: 'pedido', width: '10%' }, { label: 'F/P', campo: 'fp', width: 48 },
+                          { label: 'Cliente', campo: 'cliente', width: '22%' },
+                          { label: 'Data da venda', campo: 'venda', width: '11%' },
+                          { label: 'Data Separação', campo: 'separacao', width: '11%' },
+                          { label: 'Envio previsto', campo: 'envio', width: '12%' },
+                          { label: 'Status', campo: 'status', width: '22%' },
+                          { label: 'Itens no ANB', campo: 'itens', width: '8%' },
                         ].map((header, index) => (
                           <th
                             key={`${header.label}-${index}`}
-                            style={{ padding: '8px 10px', width: header.width as any, textAlign: index === 0 ? 'center' : 'left', fontFamily: 'JetBrains Mono, monospace', fontSize: 9.5, letterSpacing: '.7px', textTransform: 'uppercase', color: 'var(--gray-400)', fontWeight: 500, borderBottom: '1px solid var(--border)' }}
+                            // 1o clique: crescente; 2o: decrescente; 3o: volta a ordem padrao
+                            onClick={header.campo ? () => { const campo = header.campo as string; setOrdemSep((o) => (!o || o.campo !== campo ? { campo, dir: 1 } : o.dir === 1 ? { campo, dir: -1 } : null)); } : undefined}
+                            title={header.campo ? 'Clique para ordenar' : undefined}
+                            style={{ padding: '8px 10px', width: header.width as any, textAlign: index === 0 ? 'center' : 'left', fontFamily: 'JetBrains Mono, monospace', fontSize: 9.5, letterSpacing: '.7px', textTransform: 'uppercase', color: ordemSep && ordemSep.campo === header.campo ? 'var(--blue-500)' : 'var(--gray-400)', fontWeight: ordemSep && ordemSep.campo === header.campo ? 800 : 500, borderBottom: '1px solid var(--border)', cursor: header.campo ? 'pointer' : 'default', userSelect: 'none', whiteSpace: 'nowrap' }}
                           >
-                            {header.label || '#'}
+                            {header.label || '#'}{ordemSep && ordemSep.campo === header.campo ? (ordemSep.dir === 1 ? ' ▲' : ' ▼') : ''}
                           </th>
                         ))}
                       </tr>
@@ -1918,7 +1959,7 @@ export default function VendasBlingPage() {
                 inputMode="decimal"
                 value={cotacao.pacote[chave]}
                 disabled={ocupado}
-                onChange={(e) => setCotacao((c) => (c ? { ...c, pacote: { ...c.pacote, [chave]: e.target.value }, resultado: null } : c))}
+                onChange={(e) => setCotacao((c) => (c ? { ...c, pacote: { ...c.pacote, [chave]: e.target.value }, resultado: null, revisao: null } : c))}
               />
             </label>
           );
@@ -1979,7 +2020,48 @@ export default function VendasBlingPage() {
                     </div>
                     <div style={{ display: 'grid', gap: 8, minWidth: 0 }}>
                       {!cotacao.resultado ? <div style={{ fontSize: 12.5, color: 'var(--gray-500)' }}>Confira peso e medidas e clique em Cotar frete.</div> : null}
-                      {cotacao.resultado ? (
+                      {cotacao.revisao ? (() => {
+                        const rv = cotacao.revisao;
+                        const d = rv.destinatario;
+                        const cepNovo = String(d.cep || '').replace(/\D/g, '');
+                        const falta = !String(d.nome || '').trim() || cepNovo.length !== 8 || !String(d.logradouro || '').trim() || !String(d.bairro || '').trim() || !String(d.cidade || '').trim() || String(d.uf || '').trim().length !== 2;
+                        const campo = (chave: string, rotulo: string, max: number, colunas: number) => (
+                          <label key={chave} style={{ display: 'grid', gap: 2, fontSize: 11, color: 'var(--gray-600)', gridColumn: isPhone ? '1 / -1' : `span ${colunas}` }}>
+                            {rotulo}
+                            <input
+                              style={{ ...s.input, width: '100%', padding: '6px 8px' }}
+                              maxLength={max}
+                              value={d[chave] || ''}
+                              disabled={ocupado}
+                              onChange={(e) => { const valor = e.target.value; setCotacao((c) => (c && c.revisao ? { ...c, revisao: { ...c.revisao, destinatario: { ...c.revisao.destinatario, [chave]: valor } } } : c)); }}
+                            />
+                          </label>
+                        );
+                        return (
+                          <div style={{ border: '1px solid #bbf7d0', borderRadius: 10, padding: 12, display: 'grid', gap: 10 }}>
+                            <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--gray-800)' }}>Confira o destinatário antes de gerar o {rv.servico}</div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 8 }}>
+                              {campo('nome', 'Nome', 50, 6)}
+                              {campo('cep', 'CEP', 9, 2)}
+                              {campo('logradouro', 'Logradouro', 50, 4)}
+                              {campo('numero', 'Número (vazio = S/N)', 6, 2)}
+                              {campo('complemento', 'Complemento', 30, 4)}
+                              {campo('bairro', 'Bairro', 30, 3)}
+                              {campo('cidade', 'Cidade', 30, 2)}
+                              {campo('uf', 'UF', 2, 1)}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--gray-500)' }}>O ajuste vale só para esta etiqueta: o Bling e a DANFE não mudam.</div>
+                            {cepNovo !== String(dados.cepDestino || '') ? <div style={{ fontSize: 11.5, color: '#a16207' }}>O CEP é diferente do usado na cotação: o preço pode mudar.</div> : null}
+                            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                              <button type="button" disabled={ocupado} onClick={() => setCotacao((c) => (c ? { ...c, revisao: null, erro: '' } : c))} style={{ ...s.btn, background: 'var(--white)', color: 'var(--gray-700)', border: '1px solid #cbd5e1' }}>Voltar</button>
+                              <button type="button" disabled={ocupado || falta} title={falta ? 'Preencha nome, CEP, logradouro, bairro, cidade e UF' : ''} onClick={gerarEtiquetaCorreios} style={{ ...s.btn, background: '#15803d', color: '#fff', opacity: ocupado || falta ? 0.45 : 1 }}>
+                                {cotacao.fase === 'gerar' ? 'Gerando...' : `Confirmar e gerar ${rv.servico}`}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })() : null}
+                      {cotacao.resultado && !cotacao.revisao ? (
                         <>
                           <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--gray-800)' }}>Correios · contrato ANB</div>
                           {co?.erro ? <div style={{ fontSize: 12, color: '#b91c1c', whiteSpace: 'pre-wrap' }}>{co.erro}</div> : null}
@@ -1993,7 +2075,7 @@ export default function VendasBlingPage() {
                                     <td style={td}>{prazo(o.prazoDias)}</td>
                                     <td style={{ ...td, fontWeight: 800 }}>{o.preco != null ? fmtMoney(o.preco) : <span style={{ color: '#b91c1c', fontWeight: 400, fontSize: 11.5 }}>{o.erro || 'sem preço'}</span>}</td>
                                     <td style={{ ...td, textAlign: 'right' }}>
-                                      <button type="button" disabled={ocupado || o.preco == null || !!ativa} title={ativa ? 'Já existe etiqueta Correios gerada: reimprima ou cancele antes' : ''} onClick={() => gerarEtiquetaCorreios(o.servico)} style={{ ...s.btn, padding: '5px 10px', background: '#15803d', color: '#fff', opacity: ocupado || o.preco == null || ativa ? 0.45 : 1 }}>
+                                      <button type="button" disabled={ocupado || o.preco == null || !!ativa} title={ativa ? 'Já existe etiqueta Correios gerada: reimprima ou cancele antes' : ''} onClick={() => revisarEnderecoCorreios(o.servico)} style={{ ...s.btn, padding: '5px 10px', background: '#15803d', color: '#fff', opacity: ocupado || o.preco == null || ativa ? 0.45 : 1 }}>
                                         {cotacao.fase === 'gerar' ? 'Gerando...' : `Gerar ${o.servico}`}
                                       </button>
                                     </td>
