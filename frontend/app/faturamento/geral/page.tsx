@@ -251,6 +251,7 @@ export default function FaturamentoGeralPage() {
   const [provisaoMarca, setProvisaoMarca] = useState('');
   // ordenacao escolhida no cabecalho da Provisao por Moto; null = ordem padrao
   const [provisaoOrdem, setProvisaoOrdem] = useState<{ campo: string; dir: 1 | -1 } | null>(null);
+  const [relatorioOrdem, setRelatorioOrdem] = useState<{ campo: string; dir: 1 | -1 } | null>(null);
   const [mapaCategorias, setMapaCategorias] = useState<Record<string, string[]>>({});
   const [mapaCategoriasCarregado, setMapaCategoriasCarregado] = useState(false);
   const [giroBreakpoints, setGiroBreakpoints] = useState<number[]>(GIRO_BREAKPOINTS_DEFAULT);
@@ -340,6 +341,19 @@ export default function FaturamentoGeralPage() {
 
   const anos = Array.from(new Set(data.map((item: any) => item.ano))).sort((a, b) => b - a);
   const filtered = data.filter((item) => !filtAno || item.ano === Number(filtAno));
+  const valorRelatorio = (item: any, campo: string): number => {
+    switch (campo) {
+      case 'mes': return Number(item.mes || 0);
+      case 'ano': return Number(item.ano || 0);
+      case 'receita': return Number(item.receitaLiq || item.receita || 0);
+      case 'qtd': return Number(item.qtd || 0);
+      default: return 0;
+    }
+  };
+  const relatorioTabela = !relatorioOrdem ? filtered : [...filtered].sort((a: any, b: any) => {
+    const c = valorRelatorio(a, relatorioOrdem.campo) - valorRelatorio(b, relatorioOrdem.campo);
+    return c * relatorioOrdem.dir;
+  });
   const mesAtual = currentMonth();
   const anoCardAtual = filtAno ? Number(filtAno) : new Date().getFullYear();
 
@@ -1245,14 +1259,24 @@ export default function FaturamentoGeralPage() {
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead style={{ background: 'var(--gray-50)', borderBottom: '1px solid var(--border)' }}>
-                    <tr>{['Mes', 'Ano', 'Receita liquida', 'Qtd. pecas'].map((header) => <th key={header} style={cs.th}>{header}</th>)}</tr>
+                    <tr>{[['mes', 'Mes'], ['ano', 'Ano'], ['receita', 'Receita liquida'], ['qtd', 'Qtd. pecas']].map(([campo, header]) => (
+                      <th
+                        key={campo}
+                        // 1o clique: crescente; 2o: decrescente; 3o: volta a ordem padrao
+                        onClick={() => setRelatorioOrdem((o) => (!o || o.campo !== campo ? { campo, dir: 1 } : o.dir === 1 ? { campo, dir: -1 } : null))}
+                        title="Clique para ordenar"
+                        style={{ ...cs.th, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap', ...(relatorioOrdem?.campo === campo ? { color: 'var(--blue-600)', fontWeight: 800 } : {}) }}
+                      >
+                        {header}{relatorioOrdem?.campo === campo ? (relatorioOrdem.dir === 1 ? ' ▲' : ' ▼') : ''}
+                      </th>
+                    ))}</tr>
                   </thead>
                   <tbody>
                     {loading ? (
                       <tr><td colSpan={4} style={{ ...cs.td, textAlign: 'center', color: 'var(--ink-muted)', borderBottom: 'none' }}>Carregando...</td></tr>
                     ) : filtered.length === 0 ? (
                       <tr><td colSpan={4} style={{ ...cs.td, textAlign: 'center', color: 'var(--ink-muted)', padding: '40px 20px', borderBottom: 'none' }}>Sem dados</td></tr>
-                    ) : filtered.map((item, index) => (
+                    ) : relatorioTabela.map((item, index) => (
                       <tr key={`${item.ano}-${item.mes}-${index}`}>
                         <td style={{ ...cs.td, fontFamily: 'Geist Mono, monospace', fontSize: 12 }}>{MESES_FULL[item.mes - 1]}</td>
                         <td style={{ ...cs.td, fontFamily: 'Geist Mono, monospace', fontSize: 12 }}>{item.ano}</td>
