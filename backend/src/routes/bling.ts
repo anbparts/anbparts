@@ -7524,6 +7524,7 @@ blingRouter.get('/relatorio-separacao-manual/pedidos', async (req, res, next) =>
       where: { pedidoId: { in: (pedidos as any[]).map((p) => BigInt(p.pedidoId)) } },
     }).catch(() => []);
     const envioPorPedido = new Map<string, string>(envios.map((e: any) => [String(e.pedidoId), new Date(e.envioPrevisto).toISOString().split('T')[0]]));
+    await preencherEnvioPelaDataPrevista((pedidos as any[]).map((p) => p.pedidoId), envioPorPedido);
     for (const p of pedidos as any[]) p.envioPrevisto = envioPorPedido.get(String(p.pedidoId)) || null;
     const canalPorPedido = await canaisDosPedidos((pedidos as any[]).map((p) => p.pedidoId));
     for (const p of pedidos as any[]) p.canal = canalPorPedido.get(String(p.pedidoId)) || null;
@@ -7558,6 +7559,55 @@ blingRouter.get('/relatorio-separacao-manual/pedidos', async (req, res, next) =>
   }
 });
 
+// Envio posterior automatico: pedido do Mercado Livre com "data prevista" (Bling) depois do proximo dia util ja entra com a data.
+// Cada pedido e tratado UMA vez: se voce mudar ou remover a data na tela, o automatico nao mexe mais nele.
+let tabelaEnvioAutoOk = false;
+async function garantirTabelaEnvioAuto() {
+  if (tabelaEnvioAutoOk) return;
+  await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "BlingEnvioAutomatico" ("pedidoId" BIGINT PRIMARY KEY, "criadoEm" TIMESTAMP(3) NOT NULL DEFAULT now())`);
+  tabelaEnvioAutoOk = true;
+}
+
+async function marcarEnvioTratado(pedidoId: string | number) {
+  await garantirTabelaEnvioAuto();
+  await prisma.$executeRawUnsafe(`INSERT INTO "BlingEnvioAutomatico" ("pedidoId") VALUES ($1::bigint) ON CONFLICT ("pedidoId") DO NOTHING`, String(pedidoId));
+}
+
+function proximoDiaUtil(data: string) {
+  const d = new Date(`${data}T12:00:00.000Z`);
+  do { d.setUTCDate(d.getUTCDate() + 1); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+  return d.toISOString().slice(0, 10);
+}
+
+async function preencherEnvioPelaDataPrevista(pedidoIds: Array<number | string>, envioPorPedido: Map<string, string>) {
+  const ids = Array.from(new Set(pedidoIds.map((x) => String(x || '').trim()).filter((x) => /^\d+$/.test(x) && !envioPorPedido.has(x))));
+  if (!ids.length) return;
+  try {
+    await garantirTabelaEnvioAuto();
+    const rows = await prisma.$queryRawUnsafe<Array<{ id: string; raw: string | null; canal: string | null }>>(
+      `SELECT p."id"::text AS id, p."raw", p."canal" FROM "BlingPedido" p
+        WHERE p."id" = ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM "BlingEnvioAutomatico" a WHERE a."pedidoId" = p."id")`, ids);
+    const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    for (const r of rows) {
+      if (!/mercado|\bml\b/i.test(String(r.canal || ''))) continue;
+      let pedido: any = null;
+      try { pedido = JSON.parse(String(r.raw || '')); } catch { continue; }
+      const venda = String(pedido?.data || '').slice(0, 10);
+      const prevista = String(pedido?.dataPrevista || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(venda) || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(prevista)) continue;
+      if (prevista <= proximoDiaUtil(venda) || prevista < hoje) continue;
+      const envioPrevisto = new Date(`${prevista}T00:00:00.000Z`);
+      await (prisma as any).blingPedidoEnvioPosterior.upsert({
+        where: { pedidoId: BigInt(r.id) },
+        create: { pedidoId: BigInt(r.id), envioPrevisto },
+        update: {},
+      });
+      await marcarEnvioTratado(r.id);
+      envioPorPedido.set(r.id, prevista);
+    }
+  } catch (e: any) { console.error('[envio posterior automatico] falhou:', e?.message || e); }
+}
+
 // POST /bling/pedido-envio-posterior — body: { pedidoId, envioPrevisto: 'YYYY-MM-DD' | null }. Define (ou remove, com null) a data em que
 // um pedido ja separado/a separar sera efetivamente ENVIADO. Aparece como coluna e como "Separado - Envio posterior" no relatorio.
 blingRouter.post('/pedido-envio-posterior', async (req, res, next) => {
@@ -7567,6 +7617,7 @@ blingRouter.post('/pedido-envio-posterior', async (req, res, next) => {
     const data = req.body?.envioPrevisto == null || req.body?.envioPrevisto === '' ? null : String(req.body.envioPrevisto).trim();
     if (data !== null && !/^\d{4}-\d{2}-\d{2}$/.test(data)) return res.status(400).json({ ok: false, error: 'envioPrevisto deve ser YYYY-MM-DD' });
 
+    await marcarEnvioTratado(pedidoId);
     if (data === null) {
       await (prisma as any).blingPedidoEnvioPosterior.deleteMany({ where: { pedidoId: BigInt(pedidoId) } });
       return res.json({ ok: true, envioPrevisto: null });
