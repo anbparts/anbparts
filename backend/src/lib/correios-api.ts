@@ -290,8 +290,12 @@ export async function consultarStatusPrePostagem(id: number) {
   let texto = `${nomes[cod] || String(item.descStatusAtual || 'Status ' + cod)}${item.prazoPostagem && cod <= 2 ? ` - postar ate ${String(item.prazoPostagem).slice(0, 10)}` : ''}`;
   // rastreio do objeto (entrega); se a API nao responder, fica so o status da pre-postagem
   if (cod === 3 && r.codigoObjeto) {
-    const rastro = await rastrearObjeto(String(r.codigoObjeto)).catch((e: any) => ({ ultimoEvento: String(e?.message || e) }));
-    if (rastro?.ultimoEvento) texto += ` - ${rastro.ultimoEvento}`;
+    const rastro: any = await rastrearObjeto(String(r.codigoObjeto)).catch((e: any) => ({ ultimoEvento: String(e?.message || e) }));
+    if (rastro?.ultimoEvento) {
+      // depois do 1o movimento pos-postagem (ou entregue), "Postado" some e fica so o ultimo evento
+      const jaMovimentou = rastro.entregue === true || (Array.isArray(rastro.eventos) && rastro.eventos.length > 1);
+      texto = jaMovimentou ? String(rastro.ultimoEvento) : `${texto} - ${rastro.ultimoEvento}`;
+    }
   }
   const novoStatus = cod === 5 ? 'cancelada' : cod === 4 ? 'expirada' : cod === 6 ? 'estornada' : r.status;
   await prisma.$executeRawUnsafe(

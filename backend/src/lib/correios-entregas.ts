@@ -93,7 +93,8 @@ async function processar() {
       if (!rastro.eventos.length) continue; // ainda nao postado
       await prisma.$executeRawUnsafe(
         `UPDATE "CorreiosPrePostagem" SET "statusCorreios" = $1, "statusEm" = now(), "entregueEm" = CASE WHEN $2 THEN COALESCE("entregueEm", now()) ELSE "entregueEm" END WHERE "id" = $3`,
-        `Postado - ${rastro.ultimoEvento}`, rastro.entregue, r.id,
+        // depois do 1o movimento pos-postagem (ou entregue), "Postado" some e fica so o ultimo evento
+        rastro.entregue || rastro.eventos.length > 1 ? rastro.ultimoEvento : `Postado - ${rastro.ultimoEvento}`, rastro.entregue, r.id,
       );
       if (rastro.entregue) {
         entregas.push({ id: r.id, pedidoNum: txt(r.pedidoNum), codigoObjeto: txt(r.codigoObjeto), tipo: r.tipo, servico: txt(r.servico), cliente: txt(r.cliente), local: [txt(r.cidade), txt(r.uf)].filter(Boolean).join('/'), evento: rastro.ultimoEvento });
