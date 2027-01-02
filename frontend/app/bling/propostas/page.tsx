@@ -68,6 +68,20 @@ async function abrirPdf(p: any) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// PDF separado com SKU + titulo + foto de capa de cada peca da proposta
+async function abrirPdfFotos(p: any) {
+  const resp = await fetch(`${API}/propostas-comerciais/${p.id}/pdf-fotos`, { credentials: 'include' });
+  if (!resp.ok) { const d = await resp.json().catch(() => ({})); throw new Error(d?.error || `Erro ${resp.status}`); }
+  const url = URL.createObjectURL(await resp.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Proposta ${p?.numero ?? p?.id} - Fotos.pdf`.replace(/[\\/:*?"<>|]/g, '');
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 type ItemForm = { preCadastro?: boolean; idPeca: string; codigo: string; produtoId: string; descricao: string; valorLista: number; quantidade: number; descontoPct: number; saldoBling: number };
 
 export default function PropostasComerciaisPage() {
@@ -176,6 +190,7 @@ export default function PropostasComerciaisPage() {
     <>
       <button style={{ ...s.btn, ...bt }} onClick={(e) => { e.stopPropagation(); abrirPdf(p).catch((er) => alert(er.message)); }}>PDF</button>
       <button style={{ ...s.btn, ...bt }} title="Relatório de separação desta proposta (para coletar as peças)" onClick={(e) => { e.stopPropagation(); baixarSeparacaoPropostaPdf(p.id).catch((er) => alert(er.message)); }}>Separação</button>
+      <button style={{ ...s.btn, ...bt }} title="PDF com SKU, título e foto de capa de cada peça" onClick={(e) => { e.stopPropagation(); abrirPdfFotos(p).catch((er) => alert(er.message)); }}>Fotos</button>
       {p.situacao === 'Rascunho' && <button style={{ ...s.btn, ...bt }} onClick={(e) => { e.stopPropagation(); editarDaLinha(p.id); }}>Editar</button>}
       <button style={{ ...s.btn, ...bt }} title="Cria uma nova proposta já com os itens desta" onClick={(e) => { e.stopPropagation(); copiarDaLinha(p.id); }}>Copiar</button>
       <button style={{ ...s.btn, ...bt, color: '#991b1b' }} onClick={(e) => { e.stopPropagation(); setExcluindo(p); }}>Excluir</button>
@@ -514,6 +529,7 @@ function DetalheModal({ p, onClose, onSituacao, onCliente, onEditar }: { p: any;
         <div style={{ flex: 1 }} />
         <button style={s.btn} onClick={async () => { try { const d = await chamar(`/propostas-comerciais/${p.id}/bling-bruto`); setJsonBling(JSON.stringify(d.bling, null, 2)); } catch (e: any) { alert(e?.message || 'Erro'); } }}>Ver dados do Bling</button>
         <button style={s.btn} title="Relatório de separação desta proposta (para coletar as peças)" onClick={() => baixarSeparacaoPropostaPdf(p.id).catch((er) => alert(er.message))}>Relatório de separação</button>
+        <button style={s.btn} title="PDF com SKU, título e foto de capa de cada peça" onClick={() => abrirPdfFotos(p).catch((er) => alert(er.message))}>PDF de fotos</button>
         <button style={{ ...s.btn, ...s.btnPri }} onClick={() => abrirPdf(p).catch((er) => alert(er.message))}>Gerar PDF</button>
       </div>
       {isPhone && (

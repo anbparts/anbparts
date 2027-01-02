@@ -4,6 +4,7 @@ import {
   alterarSituacaoProposta, atualizarProposta, enviarPropostaPendente, filaIntegracao, buscarClientes, buscarItensProposta, filtrosItensProposta, criarProposta, definirClienteProposta, excluirProposta, jobPropostas, pedidoDaProposta, propostaBrutaDoBling, lerProposta, listarPropostas, sincronizarPropostas, validarItemProposta,
 } from '../lib/propostas-comerciais';
 import { gerarPropostaPdf } from '../lib/proposta-pdf';
+import { gerarPropostaFotosPdf } from '../lib/proposta-fotos-pdf';
 import { prisma } from '../lib/prisma';
 
 export const propostasComerciaisRouter = Router();
@@ -115,6 +116,18 @@ propostasComerciaisRouter.patch('/:id/situacao', async (req, res) => {
     await alterarSituacaoProposta(String(req.params.id).replace(/\D/g, ''), String(req.body?.situacao || ''));
     res.json({ ok: true });
   } catch (e: any) { res.status(400).json({ ok: false, error: String(e?.message || e) }); }
+});
+
+// GET /propostas-comerciais/:id/pdf-fotos — PDF separado: SKU + titulo + foto de capa de cada peca
+propostasComerciaisRouter.get('/:id/pdf-fotos', async (req, res, next) => {
+  try {
+    const p = await lerProposta(String(req.params.id).replace(/\D/g, ''));
+    if (!p) return res.status(404).json({ ok: false, error: 'Proposta nao encontrada.' });
+    const pdf = await gerarPropostaFotosPdf(p);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="Proposta ${p.numero ?? p.id} - Fotos.pdf"`);
+    res.send(pdf);
+  } catch (e) { next(e); }
 });
 
 // GET /propostas-comerciais/:id/pdf

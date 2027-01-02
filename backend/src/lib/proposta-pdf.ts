@@ -19,7 +19,7 @@ const qtdFmt = (n: number) => Number(n || 0).toLocaleString('pt-BR', { minimumFr
 const dataBR = (iso?: string | null) => { const [a, m, d] = String(iso || '').slice(0, 10).split('-'); return d && m && a ? `${d}/${m}/${a}` : ''; };
 const baseSku = (v: any) => String(v || '').trim().toUpperCase().replace(/-\d+$/, '');
 
-async function fotosPorCodigo(codigos: string[]): Promise<Map<string, Buffer>> {
+export async function fotosPorCodigo(codigos: string[]): Promise<Map<string, Buffer>> {
   const mapa = new Map<string, Buffer>();
   const bases = Array.from(new Set(codigos.map(baseSku).filter(Boolean)));
   if (!bases.length) return mapa;
