@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { API_BASE } from '@/lib/api-base';
 import { useIsPhone } from '@/lib/use-is-phone';
+import { baixarSeparacaoPropostaPdf } from '@/lib/separacao-proposta-pdf';
 
 const API = API_BASE;
 
@@ -174,6 +175,7 @@ export default function PropostasComerciaisPage() {
   const acoes = (p: any) => (
     <>
       <button style={{ ...s.btn, ...bt }} onClick={(e) => { e.stopPropagation(); abrirPdf(p).catch((er) => alert(er.message)); }}>PDF</button>
+      <button style={{ ...s.btn, ...bt }} title="Relatório de separação desta proposta (para coletar as peças)" onClick={(e) => { e.stopPropagation(); baixarSeparacaoPropostaPdf(p.id).catch((er) => alert(er.message)); }}>Separação</button>
       {p.situacao === 'Rascunho' && <button style={{ ...s.btn, ...bt }} onClick={(e) => { e.stopPropagation(); editarDaLinha(p.id); }}>Editar</button>}
       <button style={{ ...s.btn, ...bt }} title="Cria uma nova proposta já com os itens desta" onClick={(e) => { e.stopPropagation(); copiarDaLinha(p.id); }}>Copiar</button>
       <button style={{ ...s.btn, ...bt, color: '#991b1b' }} onClick={(e) => { e.stopPropagation(); setExcluindo(p); }}>Excluir</button>
@@ -511,6 +513,7 @@ function DetalheModal({ p, onClose, onSituacao, onCliente, onEditar }: { p: any;
         </label>
         <div style={{ flex: 1 }} />
         <button style={s.btn} onClick={async () => { try { const d = await chamar(`/propostas-comerciais/${p.id}/bling-bruto`); setJsonBling(JSON.stringify(d.bling, null, 2)); } catch (e: any) { alert(e?.message || 'Erro'); } }}>Ver dados do Bling</button>
+        <button style={s.btn} title="Relatório de separação desta proposta (para coletar as peças)" onClick={() => baixarSeparacaoPropostaPdf(p.id).catch((er) => alert(er.message))}>Relatório de separação</button>
         <button style={{ ...s.btn, ...s.btnPri }} onClick={() => abrirPdf(p).catch((er) => alert(er.message))}>Gerar PDF</button>
       </div>
       {isPhone && (

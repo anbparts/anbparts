@@ -7763,6 +7763,102 @@ blingRouter.get('/pedido-separacao', async (req, res, next) => {
   }
 });
 
+// Relatorio de separacao de uma PROPOSTA comercial (ainda sem venda/transportadora): mesmo formato do relatorio de pedidos,
+// so que as pecas vem dos itens da proposta e nada e reservado/vinculado — pega as pecas disponiveis do SKU.
+blingRouter.get('/relatorio-separacao-proposta/:id', async (req, res, next) => {
+  try {
+    const { lerProposta } = await import('../lib/propostas-comerciais');
+    const proposta: any = await lerProposta(String(req.params.id || '').replace(/\D/g, ''));
+    if (!proposta) return res.status(404).json({ ok: false, error: 'Proposta nao encontrada.' });
+
+    const itensProposta = (proposta.itens || [])
+      .map((i: any, idx: number) => {
+        const sku = String(i?.codigo || '').trim().toUpperCase();
+        return {
+          lineKey: `proposta-${proposta.id}-${idx}-${sku || 'item'}`,
+          skuBling: sku,
+          baseSku: getBaseSku(sku),
+          descricao: String(i?.descricao || '').trim(),
+          quantidade: Math.max(1, Math.round(toNumber(i?.quantidade, 1))),
+        };
+      });
+
+    const codigos = Array.from(new Set(itensProposta.map((i: any) => i.baseSku).filter(Boolean))) as string[];
+    const todasPecas: any[] = codigos.length ? await listPecasForComparacaoByCodes(codigos) : [];
+    const localizacoes = Array.from(new Set(todasPecas.map((p: any) => String(p.localizacao || '').trim()).filter(Boolean)));
+    const wmAlocacoes = localizacoes.length
+      ? await prisma.boxStorageLocation.findMany({
+          where: { localizacao: { in: localizacoes } },
+          include: { detail: { include: { posicao: { include: { area: true } } } } },
+        })
+      : [];
+    const wmByLocalizacao = new Map<string, string>(
+      wmAlocacoes.map((a: any) => [a.localizacao, `${a.detail.posicao.area.nome} › ${a.detail.posicao.nome} › ${a.detail.nome}`]),
+    );
+
+    const reservadas = new Set<number>();
+    let totalEtiquetasDetran = 0;
+    const itens = itensProposta.map((item: any) => {
+      const referencia = item.skuBling ? findSkuReferencePeca(todasPecas, item.skuBling, '') : null;
+      const disponiveis = item.skuBling
+        ? todasPecas
+            .filter((peca) => peca.disponivel && !peca.emPrejuizo && !reservadas.has(peca.id) && matchesSku(peca.idPeca, item.skuBling))
+            .sort((a, b) => a.id - b.id)
+        : [];
+      const selecionadas = disponiveis.slice(0, item.quantidade);
+      selecionadas.forEach((peca) => reservadas.add(peca.id));
+      const etiquetas = Array.from(new Set(
+        disponiveis.map((peca) => normalizeDetranEtiqueta(peca.detranEtiqueta)).filter((e): e is string => Boolean(e)),
+      ));
+      const detranRelatorio = etiquetas.length > 1 ? 'ENVIAR FOTO DA ETIQUETA DETRAN' : (etiquetas[0] || '');
+      if (detranRelatorio) totalEtiquetasDetran += 1;
+      const locs = Array.from(new Set(selecionadas.map((peca) => normalizeLocation(peca.localizacao)).filter((l): l is string => Boolean(l))));
+      const enderecos = Array.from(new Set(locs.map((l) => wmByLocalizacao.get(l)).filter((e): e is string => Boolean(e))));
+      return {
+        lineKey: item.lineKey,
+        skuBase: item.baseSku || getBaseSku(referencia?.idPeca || ''),
+        skuBling: item.skuBling || null,
+        skuSistema: selecionadas.map((peca) => peca.idPeca).join(' / ') || referencia?.idPeca || item.skuBling || '',
+        quantidade: item.quantidade,
+        descricao: item.descricao || referencia?.descricao || '',
+        idsPecaAnb: selecionadas.map((peca) => peca.idPeca),
+        localizacaoBling: null,
+        localizacaoAnb: locs.join(' / ') || null,
+        localizacaoConfere: true,
+        enderecoWM: enderecos.join(' / ') || null,
+        detranRelatorio,
+        etiquetasDetranDisponiveis: etiquetas,
+        // falta de peca disponivel aparece no relatorio para o pessoal saber antes de ir coletar
+        faltando: Math.max(0, item.quantidade - selecionadas.length),
+        pecaIdParaFoto: selecionadas[0]?.id || referencia?.id || null,
+      };
+    });
+
+    const totalItens = itens.reduce((sum: number, i: any) => sum + Number(i.quantidade || 0), 0);
+    res.json({
+      ok: true,
+      filtros: { dataInicio: '', dataFim: '', status: 'Proposta' },
+      totaisGerais: { totalPedidos: 1, totalItens, totalLinhas: itens.length, totalEtiquetasDetran, totalLocalizacoesDivergentes: 0 },
+      pedidos: [{
+        pedidoId: Number(proposta.id) || 0,
+        pedidoNum: String(proposta.numero ?? proposta.id),
+        dataVenda: String(proposta.data || '').slice(0, 10),
+        statusLabel: String(proposta.situacao || ''),
+        nomeCliente: String(proposta.clienteNome || '').trim() || null,
+        canal: null,
+        transportador: null,
+        enderecoEntrega: null,
+        observacoesInternas: String(proposta.observacaoInterna || '').trim() || null,
+        quantidadeItens: totalItens,
+        itens,
+      }],
+      geradoEm: new Date().toISOString(),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
 blingRouter.get('/relatorio-separacao', async (req, res, next) => {
   try {
     const dataInicio = String(req.query?.dataInicio || '').trim();
